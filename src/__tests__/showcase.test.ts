@@ -531,9 +531,33 @@ describe("public routes, SSR views, homepage takeover & MCP", () => {
     );
     expect(productHtml).toContain("data-rin-lightbox-group");
     expect(productHtml).toContain("data-rin-lightbox-target");
+    expect(productHtml).toContain("data-rin-prose-enhance");
+    expect(productHtml).toContain("data-has-images");
     expect(productHtml).toContain("Instant Sync");
     expect(productHtml).toContain("<strong>Release notes</strong>");
     expect(productHtml).toContain("AFTER");
+
+    // 3b. plain product without screenshots/prose enhancements omits enhancer marker
+    const plainProduct = await createShowcaseProduct(db, {
+      slug: "plain-app",
+      name: "Plain App",
+      tagline: "No images here",
+      status: "published",
+      includeInFeed: false,
+      bodyMd: "Just text.",
+    });
+    const plainHtml = renderNode(
+      productPage.render({
+        data: { kind: "product", product: plainProduct, isHome: false },
+        theme: {},
+        site: { locale: "en", defaultLocale: "en" },
+        render: {},
+        slots: {},
+        renderIsland: () => null,
+        url: new URL("https://example.com/apps/plain-app"),
+      }) as never,
+    );
+    expect(plainHtml).not.toContain("data-rin-prose-enhance");
 
     // 4. /apps/feed.json rawResponse
     const feedLoaded = await feedPage.load(

@@ -28,6 +28,14 @@ export function renderShowcaseLandingView({
   const safePlatforms = product.platforms.filter((p) => isValidHttpUrl(p.url));
   const safeScreenshots = product.screenshots.filter((src) => src && isValidImageUrl(src));
 
+  const hasImages = safeScreenshots.length > 0 || product.bodyHtml.includes("<img");
+  const hasCode = product.bodyHtml.includes("<pre");
+  const hasMath =
+    product.bodyHtml.includes("data-rin-math=") || product.bodyHtml.includes('class="katex');
+  const hasMermaid = product.bodyHtml.includes('data-language="mermaid"');
+  const hasTables = product.bodyHtml.includes("<table");
+  const needsProseEnhance = hasImages || hasCode || hasMath || hasMermaid || hasTables;
+
   return (
     <article class="rin-showcase-landing">
       {!isHome ? (
@@ -126,6 +134,18 @@ export function renderShowcaseLandingView({
 
       {afterContentSlot ? (
         <div class="rin-showcase-slot">{afterContentSlot}</div>
+      ) : null}
+
+      {needsProseEnhance ? (
+        <div
+          hidden
+          data-rin-prose-enhance=""
+          data-has-code={hasCode ? "true" : undefined}
+          data-has-math={hasMath ? "true" : undefined}
+          data-has-mermaid={hasMermaid ? "true" : undefined}
+          data-has-images={hasImages ? "true" : undefined}
+          data-has-tables={hasTables ? "true" : undefined}
+        />
       ) : null}
     </article>
   );
