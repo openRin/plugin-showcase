@@ -10,6 +10,14 @@
 - **Extension Slot**: Exposes `showcase:after-content` at the bottom of both gallery and landing pages for decoupled cross-plugin extensions.
 - **Admin Console & MCP**: Includes a paginated product list, image uploader, platform and feature editors, homepage/feed settings dialog, 4-locale i18n (`en`, `zh-CN`, `zh-TW`, `ja`), and 3 MCP tools (`list_showcase_products`, `upsert_showcase_product`, `delete_showcase_product`).
 
+## Screenshots
+
+![Product Showcase /apps gallery page with app icons, version badges, and platform icons](/screenshots/plugin-showcase-gallery.webp)
+
+![Product landing page /apps/rin-reader with multi-platform download buttons, screenshot strip, and feature highlights](/screenshots/plugin-showcase-landing.webp)
+
+![Product Showcase admin console list with homepage takeover and JSON Feed settings](/screenshots/plugin-showcase-admin.webp)
+
 ## Routes & APIs
 
 | Path | Description |

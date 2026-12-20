@@ -10,6 +10,14 @@
 - **扩展插槽**：在画廊页与落地页底部预留 `showcase:after-content` 插槽，便于其他插件无耦合接入。
 - **后台管理与 MCP**：支持分页列表、图片上传、多平台链接与亮点编辑、首页接管配置、四语界面，并提供 `list_showcase_products`、`upsert_showcase_product`、`delete_showcase_product` 三个 MCP 工具。
 
+## 界面预览
+
+![产品展示 /apps 画廊页面，展示应用图标、版本徽章与多平台图标](/screenshots/plugin-showcase-gallery.webp)
+
+![产品独立落地页 /apps/rin-reader，含多平台下载按钮、截图画廊与核心亮点](/screenshots/plugin-showcase-landing.webp)
+
+![产品展示管理后台列表与首页接管、JSON Feed 设置入口](/screenshots/plugin-showcase-admin.webp)
+
 ## 页面与接口
 
 | 路径 | 说明 |
