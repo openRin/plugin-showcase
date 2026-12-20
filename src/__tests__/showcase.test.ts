@@ -1,0 +1,667 @@
+import { Database } from "bun:sqlite";
+import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
+import { v } from "@openrin/contracts";
+import { jsx, renderNode } from "@openrin/jsx";
+import type { SsrPageDefinition } from "@openrin/plugin-kernel/ssr";
+import { AppError } from "@openrin/server/errors";
+import { showcaseServerPlugin } from "../server.ts";
+import { resolveProductMutationCacheScope } from "../server/routes-admin.ts";
+import manifest from "../../rin.plugin.json" with { type: "json" };
+import { PLATFORM_ICON_DEFS, PLATFORM_LUCIDE_ICONS } from "../lib/platform-icons.ts";
+import { CreateShowcaseProductSchema } from "../lib/schemas.ts";
+import {
+  isValidHttpUrl,
+  isValidImageUrl,
+  SHOWCASE_CACHE_SCOPE,
+  SHOWCASE_HOME_SETTING_KEY,
+  SHOWCASE_PLUGIN_ID,
+} from "../lib/types.ts";
+import { ensureShowcaseTables, SHOWCASE_MIGRATIONS } from "../migrations.ts";
+import { SHOWCASE_MCP_TOOLS } from "../server/mcp-tools.ts";
+import {
+  buildShowcaseJsonFeed,
+  JSON_FEED_CACHE_CONTROL,
+  JSON_FEED_CONTENT_TYPE,
+} from "../server/feed.ts";
+import {
+  createShowcaseProduct,
+  deleteShowcaseProduct,
+  getShowcaseProductById,
+  getShowcaseProductBySlug,
+  listShowcaseProducts,
+  updateShowcaseProduct,
+  updateShowcaseProductStatus,
+} from "../server/repository.ts";
+import { createShowcaseAdminRoutes } from "../server/routes-admin.ts";
+import { createShowcasePublicRoutes } from "../server/routes-public.ts";
+import { readShowcaseHomeSettings, writeShowcaseHomeSettings } from "../server/settings.ts";
+import { buildShowcaseMirrorPaths, showcaseSsrPlugin } from "../ssr.tsx";
+
+function createSqliteD1(withSiteSettings = false): {
+  db: RinD1Database;
+  raw: Database;
+  getPrepareCount: () => number;
+  resetPrepareCount: () => void;
+} {
+  const raw = new Database(":memory:");
+  if (withSiteSettings) {
+    raw.exec(`CREATE TABLE IF NOT EXISTS site_settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      is_public INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT
+    )`);
+  }
+  let prepareCount = 0;
+
+  const makeStmt = (sql: string, params: unknown[] = []): RinD1PreparedStatement => {
+    const stmt = {
+      bind(...nextParams: unknown[]) {
+        return makeStmt(sql, nextParams);
+      },
+      async first<T = Record<string, unknown>>() {
+        const prepared = raw.query(sql);
+        const row = prepared.get(...(params as never[])) as T | null | undefined;
+        return row ?? null;
+      },
+      async all<T = Record<string, unknown>>() {
+        const prepared = raw.query(sql);
+        const isWrite = /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql) && !/\bRETURNING\b/i.test(sql);
+        if (isWrite) {
+          const info = prepared.run(...(params as never[]));
+          return { results: [] as T[], success: true, meta: { changes: info.changes } };
+        }
+        const results = prepared.all(...(params as never[])) as T[];
+        return { results, success: true, meta: {} };
+      },
+      async run() {
+        const prepared = raw.query(sql);
+        const isReturning = /\bRETURNING\b/i.test(sql);
+        if (isReturning) {
+          const results = prepared.all(...(params as never[]));
+          return { results, success: true, meta: { changes: results.length } };
+        }
+        const info = prepared.run(...(params as never[]));
+        return { results: [], success: true, meta: { changes: info.changes } };
+      },
+    };
+    return stmt as unknown as RinD1PreparedStatement;
+  };
+
+  const db = {
+    prepare(sql: string) {
+      prepareCount += 1;
+      return makeStmt(sql);
+    },
+    async batch(statements: RinD1PreparedStatement[]) {
+      const results = [];
+      for (const s of statements) {
+        results.push(await s.all());
+      }
+      return results;
+    },
+    async exec(sql: string) {
+      raw.exec(sql);
+      return { count: 1, duration: 0 };
+    },
+  } as unknown as RinD1Database;
+
+  return {
+    db,
+    raw,
+    getPrepareCount: () => prepareCount,
+    resetPrepareCount: () => {
+      prepareCount = 0;
+    },
+  };
+}
+
+function listSourceFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    if (entry === "__tests__") continue;
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) {
+      out.push(...listSourceFiles(full));
+    } else {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function captureSsrPages(): Map<string, SsrPageDefinition<unknown>> {
+  const pages = new Map<string, SsrPageDefinition<unknown>>();
+  const fakeSsr = {
+    addNavItem: () => () => {},
+    addSlot: () => () => {},
+    addPage: (def: SsrPageDefinition<unknown>) => {
+      pages.set(def.id, def);
+      return () => {};
+    },
+    extendPageBatch: () => () => {},
+  };
+  showcaseSsrPlugin.apply(
+    {
+      require: () => fakeSsr,
+      onDispose: () => {},
+    } as never,
+    {} as never,
+  );
+  return pages;
+}
+
+describe("manifest, docs & static guards", () => {
+  test("manifest matches manifestVersion 2 contract", () => {
+    expect(manifest.manifestVersion).toBe(2);
+    expect(manifest.id).toBe(SHOWCASE_PLUGIN_ID);
+    expect(manifest.defaultEnabled).toBe(true);
+    expect(manifest.workerRoutes).toEqual(["/apps/feed.json"]);
+    expect(manifest.serverCapabilities.routes).toEqual([
+      "/v1/admin/showcase",
+      "/v1/showcase",
+    ]);
+    expect(manifest.serverCapabilities.publicReadRoutes).toEqual(["/v1/showcase"]);
+    expect(Object.keys(manifest.i18n).sort()).toEqual(["en", "ja", "zh-CN", "zh-TW"]);
+  });
+
+  test("all non-test source files obey <= 300 line, security, and style guards", () => {
+    const srcRoot = resolve(import.meta.dir, "..");
+    const files = listSourceFiles(srcRoot);
+    expect(files.length).toBeGreaterThan(20);
+
+    for (const file of files) {
+      expect(file.endsWith(".mjs")).toBe(false);
+      const content = readFileSync(file, "utf8");
+      const lines = content.split("\n").length;
+      expect({ file, overLimit: lines > 300 ? lines : 0 }).toEqual({ file, overLimit: 0 });
+      expect(content).not.toMatch(/\bfrom\s+["']node:/);
+      expect(content).not.toMatch(/\b(innerHTML|outerHTML|insertAdjacentHTML)\b/);
+      expect(content).not.toMatch(/@import\s+["']@openrin\/ui\/styles/);
+      expect(content).not.toMatch(/border-left\b|border-inline-start\b/);
+      expect(content).not.toMatch(/tone\s*=\s*["']info["']/);
+    }
+  });
+
+  test("bilingual docs have exact H1 parity and pass hygiene guard", () => {
+    const root = resolve(import.meta.dir, "../..");
+    const zh = readFileSync(join(root, "docs/zh_CN/index.md"), "utf8");
+    const en = readFileSync(join(root, "docs/en_US/index.md"), "utf8");
+    expect(zh.startsWith("# 产品展示与落地页\n")).toBe(true);
+    expect(en.startsWith("# Product Showcase & Landing Pages\n")).toBe(true);
+    for (const doc of [zh, en]) {
+      expect(doc).not.toMatch(/\b1\.0\.1-(?:alpha\d*|dev\.[0-9a-zA-Z.]+)/);
+      expect(doc).not.toMatch(/\bpeace\b/i);
+    }
+  });
+
+  test("icon definitions cover all supported OS keys", () => {
+    expect(Object.keys(PLATFORM_ICON_DEFS).sort()).toEqual([
+      "android",
+      "github",
+      "ios",
+      "linux",
+      "windows",
+    ]);
+    expect(Object.keys(PLATFORM_LUCIDE_ICONS).sort()).toEqual(["direct", "macos", "web"]);
+  });
+});
+
+describe("URL validation & schemas", () => {
+  test("validates platform http(s) URLs strictly", () => {
+    expect(isValidHttpUrl("https://apps.apple.com/app/id123")).toBe(true);
+    expect(isValidHttpUrl("http://example.com/dl")).toBe(true);
+    expect(isValidHttpUrl("javascript:alert(1)")).toBe(false);
+    expect(isValidHttpUrl("data:text/html,hi")).toBe(false);
+    expect(isValidHttpUrl("/blob/app.apk")).toBe(false);
+    expect(isValidHttpUrl("https://user:pass@example.com/a")).toBe(false);
+  });
+
+  test("validates image URLs strictly", () => {
+    expect(isValidImageUrl("")).toBe(true);
+    expect(isValidImageUrl("https://cdn.example.com/icon.png")).toBe(true);
+    expect(isValidImageUrl("/blob/icon-1.png")).toBe(true);
+    expect(isValidImageUrl("/api/v1/media/42")).toBe(true);
+    expect(isValidImageUrl("//evil.example/x.png")).toBe(false);
+    expect(isValidImageUrl("/blob/../secret")).toBe(false);
+    expect(isValidImageUrl("/other/path.png")).toBe(false);
+    expect(isValidImageUrl("javascript:alert(1)")).toBe(false);
+  });
+
+  test("enforces slug format and array caps", () => {
+    expect(
+      v.safeParse(CreateShowcaseProductSchema, {
+        slug: "Invalid Slug!",
+        name: "Bad",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      v.safeParse(CreateShowcaseProductSchema, {
+        slug: "too-many-shots",
+        name: "Shots",
+        screenshots: Array.from({ length: 9 }, (_, i) => `https://cdn.example.com/${i}.png`),
+      }).success,
+    ).toBe(false);
+
+    expect(
+      v.safeParse(CreateShowcaseProductSchema, {
+        slug: "too-many-features",
+        name: "Features",
+        features: Array.from({ length: 9 }, (_, i) => ({ title: `F${i}`, description: "d" })),
+      }).success,
+    ).toBe(false);
+
+    expect(
+      v.safeParse(CreateShowcaseProductSchema, {
+        slug: "too-many-platforms",
+        name: "Platforms",
+        platforms: Array.from({ length: 11 }, (_, i) => ({
+          os: "direct",
+          label: `P${i}`,
+          url: `https://example.com/${i}`,
+        })),
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("repository, XSS sanitization, migrations & JSON Feed 1.1", () => {
+  test("migrations are idempotent and CRUD sanitizes markdown", async () => {
+    const { db } = createSqliteD1(false);
+    expect(SHOWCASE_MIGRATIONS[0]?.name).toBe("0001_init_showcase");
+    await ensureShowcaseTables(db);
+    await ensureShowcaseTables(db);
+
+    const created = await createShowcaseProduct(db, {
+      slug: "pocket-reader",
+      name: "Pocket Reader",
+      tagline: "Fast edge reader",
+      iconUrl: "/blob/pocket.png",
+      version: "v1.2.0",
+      category: "Reader",
+      tags: ["iOS", "macOS", "iOS"],
+      platforms: [
+        { os: "ios", label: "App Store", url: "https://apps.apple.com/app/id1" },
+        { os: "github", label: "GitHub", url: "https://github.com/openRin/pocket" },
+      ],
+      screenshots: ["/api/v1/media/10", "https://cdn.example.com/shot2.png"],
+      features: [{ title: "Offline First", description: "Works without network." }],
+      bodyMd: "## Hello\n\n<script>alert(1)</script>\n\n<img src=x onerror=\"alert(2)\">\n\n[bad](javascript:alert(3)) and **bold**",
+      status: "published",
+      includeInFeed: true,
+      sortOrder: 1,
+    });
+
+    expect(created.id).toBeGreaterThan(0);
+    expect(created.tags).toEqual(["iOS", "macOS"]);
+    expect(created.bodyHtml).not.toContain("<script");
+    expect(created.bodyHtml).not.toContain("onerror");
+    expect(created.bodyHtml).not.toContain("href=\"javascript:");
+    expect(created.bodyHtml).toContain("<strong>bold</strong>");
+
+    const fetched = await getShowcaseProductById(db, created.id);
+    expect(fetched?.slug).toBe("pocket-reader");
+
+    const updated = await updateShowcaseProduct(db, created.id, {
+      version: "v1.3.0",
+      bodyMd: "### Changelog\n\nImproved speed.",
+    });
+    expect(updated?.item.version).toBe("v1.3.0");
+    expect(updated?.item.bodyHtml).toContain("Improved speed.");
+
+    const toggled = await updateShowcaseProductStatus(db, created.id, "draft");
+    expect(toggled?.status).toBe("draft");
+    expect(await getShowcaseProductBySlug(db, "pocket-reader", true)).toBeNull();
+
+    const list = await listShowcaseProducts(db, { page: 1, pageSize: 10 });
+    expect(list.total).toBe(1);
+
+    const deleted = await deleteShowcaseProduct(db, created.id);
+    expect(deleted?.slug).toBe("pocket-reader");
+    expect(await getShowcaseProductById(db, created.id)).toBeNull();
+  });
+
+  test("JSON Feed 1.1 includes only published + includeInFeed items with _openrin_product", async () => {
+    const { db } = createSqliteD1(true);
+    await ensureShowcaseTables(db);
+    await writeShowcaseHomeSettings(db, {
+      mode: "product",
+      productSlug: "pocket-reader",
+      feedTitle: "OpenRin Apps",
+      feedDescription: "Catalog of official apps",
+    });
+
+    await createShowcaseProduct(db, {
+      slug: "pocket-reader",
+      name: "Pocket Reader",
+      tagline: "Calm reading experience",
+      iconUrl: "/blob/icon.png",
+      version: "v2.0.0",
+      tags: ["iOS"],
+      platforms: [{ os: "ios", label: "App Store", url: "https://apps.apple.com/app/id99" }],
+      screenshots: ["/api/v1/media/5"],
+      status: "published",
+      includeInFeed: true,
+    });
+    await createShowcaseProduct(db, {
+      slug: "hidden-from-feed",
+      name: "Internal Tool",
+      status: "published",
+      includeInFeed: false,
+    });
+    await createShowcaseProduct(db, {
+      slug: "draft-app",
+      name: "Draft App",
+      status: "draft",
+      includeInFeed: true,
+    });
+
+    const feed = await buildShowcaseJsonFeed(db, "https://apps.example.com");
+    expect(feed.version).toBe("https://jsonfeed.org/version/1.1");
+    expect(feed.title).toBe("OpenRin Apps");
+    expect(feed.description).toBe("Catalog of official apps");
+    expect(feed.home_page_url).toBe("https://apps.example.com/apps");
+    expect(feed.feed_url).toBe("https://apps.example.com/apps/feed.json");
+    expect(feed.items).toHaveLength(1);
+    expect(feed.items[0]).toMatchObject({
+      id: "https://apps.example.com/apps/pocket-reader",
+      url: "https://apps.example.com/apps/pocket-reader",
+      title: "Pocket Reader",
+      summary: "Calm reading experience",
+      image: "https://apps.example.com/blob/icon.png",
+      banner_image: "https://apps.example.com/api/v1/media/5",
+      tags: ["iOS"],
+      _openrin_product: {
+        tagline: "Calm reading experience",
+        version: "v2.0.0",
+        icon: "https://apps.example.com/blob/icon.png",
+        platforms: [{ os: "ios", label: "App Store", url: "https://apps.apple.com/app/id99" }],
+      },
+    });
+  });
+
+  test("settings gracefully default when site_settings table is absent", async () => {
+    const { db } = createSqliteD1(false);
+    const settings = await readShowcaseHomeSettings(db);
+    expect(settings).toEqual({
+      mode: "off",
+      productSlug: "",
+      feedTitle: "",
+      feedDescription: "",
+    });
+  });
+});
+
+describe("public routes, SSR views, homepage takeover & MCP", () => {
+  test("public HTTP routes serve JSON Feed 1.1 with CORS and block drafts", async () => {
+    const { db } = createSqliteD1(true);
+    await ensureShowcaseTables(db);
+    await createShowcaseProduct(db, {
+      slug: "public-app",
+      name: "Public App",
+      status: "published",
+      includeInFeed: true,
+    });
+    await createShowcaseProduct(db, {
+      slug: "secret-draft",
+      name: "Secret Draft",
+      status: "draft",
+      includeInFeed: true,
+    });
+
+    const pub = createShowcasePublicRoutes(() => db);
+    pub.onError((err, c) => {
+      if (err instanceof AppError) {
+        return c.json({ error: { code: err.code, message: err.messageKey } }, err.status as never);
+      }
+      return c.json({ error: { code: "INTERNAL", message: String(err) } }, 500);
+    });
+    const feedRes = await pub.fetch(new Request("https://example.com/feed.json"), { rawDb: db } as never);
+    expect(feedRes.status).toBe(200);
+    expect(feedRes.headers.get("content-type")).toBe(JSON_FEED_CONTENT_TYPE);
+    expect(feedRes.headers.get("access-control-allow-origin")).toBe("*");
+    expect(feedRes.headers.get("cache-control")).toBe(JSON_FEED_CACHE_CONTROL);
+
+    const listRes = await pub.fetch(new Request("https://example.com/products"), { rawDb: db } as never);
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { items: { slug: string }[] };
+    expect(listBody.items.map((i) => i.slug)).toEqual(["public-app"]);
+
+    const draftRes = await pub.fetch(new Request("https://example.com/products/secret-draft"), { rawDb: db } as never);
+    expect(draftRes.status).toBe(404);
+  });
+
+  test("SSR / returns null with 0 D1 queries when off, renders gallery or product when active", async () => {
+    const { db, getPrepareCount, resetPrepareCount } = createSqliteD1(true);
+    await ensureShowcaseTables(db);
+    await createShowcaseProduct(db, {
+      slug: "hero-app",
+      name: "Hero App",
+      tagline: "Built for speed",
+      version: "v1.0.0",
+      platforms: [{ os: "ios", label: "App Store", url: "https://apps.apple.com/app/hero" }],
+      screenshots: ["/blob/shot1.png"],
+      features: [{ title: "Instant Sync", description: "Edge cached everywhere." }],
+      bodyMd: "**Release notes** ready.",
+      status: "published",
+      includeInFeed: true,
+    });
+
+    const pages = captureSsrPages();
+    const homePage = pages.get("showcase-home")!;
+    const feedPage = pages.get("showcase-feed")!;
+    expect(homePage.priority).toBe(50);
+    expect(feedPage.priority).toBe(30);
+
+    // 1. mode = off -> 0 D1 queries!
+    resetPrepareCount();
+    const offResult = await homePage.load(
+      {
+        path: "/",
+        url: new URL("https://example.com/"),
+        db,
+        site: {},
+        preloadedSite: { publicSettings: { [SHOWCASE_HOME_SETTING_KEY]: { mode: "off" } } },
+      },
+      {},
+    );
+    expect(offResult).toBeNull();
+    expect(getPrepareCount()).toBe(0);
+
+    // 2. mode = gallery -> renders cards & slot
+    const galleryLoaded = await homePage.load(
+      {
+        path: "/",
+        url: new URL("https://example.com/"),
+        db,
+        site: {},
+        preloadedSite: { publicSettings: { [SHOWCASE_HOME_SETTING_KEY]: { mode: "gallery" } } },
+      },
+      {},
+    );
+    expect(galleryLoaded).not.toBeNull();
+    const galleryHtml = renderNode(
+      homePage.render({
+        data: galleryLoaded!.data,
+        theme: {},
+        site: { locale: "zh-CN", defaultLocale: "zh-CN" },
+        render: {},
+        slots: { "showcase:after-content": jsx("div", { class: "slot-probe", children: "EXT" }) },
+        renderIsland: () => null,
+        url: new URL("https://example.com/"),
+      }) as never,
+    );
+    expect(galleryHtml).toContain("Hero App");
+    expect(galleryHtml).toContain("slot-probe");
+    expect(galleryHtml).toContain("<svg");
+
+    // 3. mode = product -> renders landing page with lightbox attrs, features, bodyHtml, and slot
+    const productLoaded = await homePage.load(
+      {
+        path: "/",
+        url: new URL("https://example.com/"),
+        db,
+        site: {},
+        preloadedSite: {
+          publicSettings: {
+            [SHOWCASE_HOME_SETTING_KEY]: { mode: "product", productSlug: "hero-app" },
+          },
+        },
+      },
+      {},
+    );
+    expect(productLoaded).not.toBeNull();
+    expect(homePage.needsEnhancer?.(productLoaded!.data, {})).toBe(true);
+    const productHtml = renderNode(
+      homePage.render({
+        data: productLoaded!.data,
+        theme: {},
+        site: { locale: "en", defaultLocale: "en" },
+        render: {},
+        slots: { "showcase:after-content": jsx("div", { class: "slot-probe", children: "AFTER" }) },
+        renderIsland: () => null,
+        url: new URL("https://example.com/"),
+      }) as never,
+    );
+    expect(productHtml).toContain("data-rin-lightbox-group");
+    expect(productHtml).toContain("data-rin-lightbox-target");
+    expect(productHtml).toContain("Instant Sync");
+    expect(productHtml).toContain("<strong>Release notes</strong>");
+    expect(productHtml).toContain("AFTER");
+
+    // 4. /apps/feed.json rawResponse
+    const feedLoaded = await feedPage.load(
+      { path: "/apps/feed.json", url: new URL("https://example.com/apps/feed.json"), db, site: {}, preloadedSite: {} },
+      {},
+    );
+    expect(feedLoaded?.rawResponse?.contentType).toBe(JSON_FEED_CONTENT_TYPE);
+    expect(feedLoaded?.rawResponse?.headers?.["Access-Control-Allow-Origin"]).toBe("*");
+    expect(feedLoaded?.rawResponse?.cacheControl).toBe(JSON_FEED_CACHE_CONTROL);
+  });
+
+  test("mirror paths include locales and conditionally include /", async () => {
+    const { db } = createSqliteD1(true);
+    await ensureShowcaseTables(db);
+    await createShowcaseProduct(db, {
+      slug: "alpha-app",
+      name: "Alpha",
+      status: "published",
+    });
+
+    const offPaths = await buildShowcaseMirrorPaths({ db, locales: ["zh-CN", "en"], defaultLocale: "zh-CN" });
+    expect(offPaths).toContain("/apps");
+    expect(offPaths).toContain("/apps/alpha-app");
+    expect(offPaths).toContain("/en/apps");
+    expect(offPaths).toContain("/en/apps/alpha-app");
+    expect(offPaths).not.toContain("/");
+
+    await writeShowcaseHomeSettings(db, { mode: "gallery" });
+    const onPaths = await buildShowcaseMirrorPaths({ db, locales: ["zh-CN", "en"], defaultLocale: "zh-CN" });
+    expect(onPaths).toContain("/");
+    expect(onPaths).toContain("/en/");
+  });
+
+  test("MCP tools support list, upsert, and delete with accurate cache scope", async () => {
+    const { db } = createSqliteD1(true);
+    const listTool = SHOWCASE_MCP_TOOLS.find((t) => t.name === "list_showcase_products")!;
+    const upsertTool = SHOWCASE_MCP_TOOLS.find((t) => t.name === "upsert_showcase_product")!;
+    const deleteTool = SHOWCASE_MCP_TOOLS.find((t) => t.name === "delete_showcase_product")!;
+
+    const created = await upsertTool.execute(
+      { slug: "mcp-app", name: "MCP App", status: "published" },
+      { rawDb: db } as never,
+    );
+    expect(created.isError).toBeUndefined();
+    expect(created.cacheScope).toBe(SHOWCASE_CACHE_SCOPE);
+    const createdId = (created.data as { item: { id: number } }).item.id;
+
+    await writeShowcaseHomeSettings(db, { mode: "product", productSlug: "mcp-app" });
+    const updated = await upsertTool.execute(
+      { slug: "mcp-app", name: "MCP App v2" },
+      { rawDb: db } as never,
+    );
+    expect(updated.cacheScope).toBe("full");
+
+    const listed = await listTool.execute({}, { rawDb: db } as never);
+    expect((listed.data as { total: number }).total).toBe(1);
+
+    const deleted = await deleteTool.execute({ id: createdId }, { rawDb: db } as never);
+    expect(deleted.mutated).toBe(true);
+    expect(deleted.cacheScope).toBe("full");
+  });
+
+  test("server plugin mounts routes + MCP tools and cache scope reacts to home takeover", async () => {
+    const { db } = createSqliteD1(true);
+    await ensureShowcaseTables(db);
+    const mounted = new Map<string, unknown>();
+    const tools: string[] = [];
+
+    showcaseServerPlugin.apply(
+      {
+        require(name: string) {
+          if (name === "db") return { raw: db };
+          if (name === "router") {
+            return {
+              route(prefix: string, r: unknown) {
+                mounted.set(prefix, r);
+                return () => {};
+              },
+            };
+          }
+          throw new Error(`Unknown service: ${name}`);
+        },
+        service(name: string) {
+          if (name === "mcp") {
+            return {
+              registerTool(tool: { name: string }) {
+                tools.push(tool.name);
+                return () => {};
+              },
+            };
+          }
+          return undefined;
+        },
+        inject: () => {},
+        onDispose: () => {},
+      } as never,
+      {} as never,
+    );
+
+    expect([...mounted.keys()].sort()).toEqual(["/v1/admin/showcase", "/v1/showcase"]);
+    expect(tools.sort()).toEqual([
+      "delete_showcase_product",
+      "list_showcase_products",
+      "upsert_showcase_product",
+    ]);
+
+    expect(await resolveProductMutationCacheScope(db, ["foo"])).toBe(SHOWCASE_CACHE_SCOPE);
+    const s1 = await writeShowcaseHomeSettings(db, { mode: "product", productSlug: "foo" });
+    expect(s1.homeChanged).toBe(true);
+    expect(await resolveProductMutationCacheScope(db, ["bar"])).toBe(SHOWCASE_CACHE_SCOPE);
+    expect(await resolveProductMutationCacheScope(db, ["foo"])).toBe("full");
+
+    const s2 = await writeShowcaseHomeSettings(db, { feedTitle: "New Title" });
+    expect(s2.homeChanged).toBe(false);
+
+    const s3 = await writeShowcaseHomeSettings(db, { mode: "gallery" });
+    expect(s3.homeChanged).toBe(true);
+    expect(await resolveProductMutationCacheScope(db, ["anything"])).toBe("full");
+
+    // Verify unauthenticated admin route is guarded
+    const adminRouter = createShowcaseAdminRoutes(() => db);
+    adminRouter.onError((err, c) => {
+      if (err instanceof AppError) {
+        return c.json({ error: { code: err.code } }, err.status as never);
+      }
+      return c.json({ error: { code: "INTERNAL" } }, 500);
+    });
+    const unauth = await adminRouter.fetch(new Request("https://example.com/products"), {
+      rawDb: db,
+    } as never);
+    expect([401, 403]).toContain(unauth.status);
+  });
+});

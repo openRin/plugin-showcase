@@ -1,0 +1,39 @@
+{
+  "manifestVersion": 2,
+  "id": "showcase",
+  "kind": "plugin",
+  "name": "Product Showcase & Landing Pages",
+  "version": "1.0.0",
+  "author": "openRin",
+  "description": "Showcase apps and products with landing pages, screenshot galleries, multi-platform download buttons, optional homepage takeover, and a JSON Feed 1.1 catalog",
+  "i18n": {
+    "en": {
+      "name": "Product Showcase & Landing Pages",
+      "description": "Showcase apps and products with landing pages, screenshot galleries, multi-platform download buttons, optional homepage takeover, and a JSON Feed 1.1 catalog"
+    },
+    "zh-CN": {
+      "name": "产品展示与落地页",
+      "description": "提供应用与产品落地页、截图画廊、多平台下载按钮、可选首页接管与 JSON Feed 1.1 产品目录订阅"
+    },
+    "zh-TW": {
+      "name": "產品展示與落地頁",
+      "description": "提供應用與產品落地頁、截圖畫廊、多平台下載按鈕、可選首頁接管與 JSON Feed 1.1 產品目錄訂閱"
+    },
+    "ja": {
+      "name": "プロダクト紹介 & ランディングページ",
+      "description": "アプリ・製品のランディングページ、スクリーンショットギャラリー、マルチプラットフォーム配布リンク、トップページ切替、JSON Feed 1.1 配信を提供"
+    }
+  },
+  "defaultEnabled": true,
+  "server": "./src/server.ts",
+  "ssr": "./src/ssr.tsx",
+  "admin": "./src/admin.ts",
+  "styles": "./src/styles.less",
+  "migrations": "./src/migrations.ts",
+  "workerRoutes": ["/apps/feed.json"],
+  "serverCapabilities": {
+    "routes": ["/v1/admin/showcase", "/v1/showcase"],
+    "publicReadRoutes": ["/v1/showcase"],
+    "services": ["db", "router", "mcp"]
+  }
+}
