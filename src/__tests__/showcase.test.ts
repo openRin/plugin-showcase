@@ -546,6 +546,7 @@ describe("public routes, SSR views, homepage takeover & MCP", () => {
       includeInFeed: false,
       bodyMd: "Just text.",
     });
+    const productPage = pages.get("showcase-product")!;
     const plainHtml = renderNode(
       productPage.render({
         data: { kind: "product", product: plainProduct, isHome: false },
