@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
-import { v } from "@openrin/contracts";
+import { RinPluginManifestSchema, v } from "@openrin/contracts";
 import { jsx, renderNode } from "@openrin/jsx";
 import type { SsrPageDefinition } from "@openrin/plugin-kernel/ssr";
 import { AppError } from "@openrin/server/errors";
@@ -156,10 +156,12 @@ function captureSsrPages(): Map<string, SsrPageDefinition<unknown>> {
 
 describe("manifest, docs & static guards", () => {
   test("manifest matches manifestVersion 2 contract", () => {
+    const parsed = v.safeParse(RinPluginManifestSchema, manifest);
+    expect(parsed.success).toBe(true);
     expect(manifest.manifestVersion).toBe(2);
     expect(manifest.id).toBe(SHOWCASE_PLUGIN_ID);
     expect(manifest.defaultEnabled).toBe(true);
-    expect(manifest.workerRoutes).toEqual(["/apps/feed.json"]);
+    expect("workerRoutes" in manifest).toBe(false);
     expect(manifest.serverCapabilities.routes).toEqual([
       "/v1/admin/showcase",
       "/v1/showcase",
@@ -365,7 +367,7 @@ describe("repository, XSS sanitization, migrations & JSON Feed 1.1", () => {
     expect(feed.title).toBe("OpenRin Apps");
     expect(feed.description).toBe("Catalog of official apps");
     expect(feed.home_page_url).toBe("https://apps.example.com/apps");
-    expect(feed.feed_url).toBe("https://apps.example.com/apps/feed.json");
+    expect(feed.feed_url).toBe("https://apps.example.com/api/v1/showcase/feed.json");
     expect(feed.items).toHaveLength(1);
     expect(feed.items[0]).toMatchObject({
       id: "https://apps.example.com/apps/pocket-reader",

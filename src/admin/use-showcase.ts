@@ -177,7 +177,7 @@ export function useShowcaseAdmin() {
   }
 
   async function copyFeedUrl(): Promise<void> {
-    const feedUrl = `${globalThis.location.origin}/apps/feed.json`;
+    const feedUrl = `${globalThis.location.origin}/api/v1/showcase/feed.json`;
     try {
       await globalThis.navigator.clipboard.writeText(feedUrl);
       toast.success(t("showcase.feedCopied"));

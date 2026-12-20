@@ -30,7 +30,6 @@
   "admin": "./src/admin.ts",
   "styles": "./src/styles.less",
   "migrations": "./src/migrations.ts",
-  "workerRoutes": ["/apps/feed.json"],
   "serverCapabilities": {
     "routes": ["/v1/admin/showcase", "/v1/showcase"],
     "publicReadRoutes": ["/v1/showcase"],

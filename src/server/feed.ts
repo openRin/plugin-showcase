@@ -92,7 +92,7 @@ export async function buildShowcaseJsonFeed(
     title,
     description,
     home_page_url: `${cleanOrigin}/apps`,
-    feed_url: `${cleanOrigin}/apps/feed.json`,
+    feed_url: `${cleanOrigin}/api/v1/showcase/feed.json`,
     items: products.map((product) => buildShowcaseJsonFeedItem(cleanOrigin, product)),
   };
 }

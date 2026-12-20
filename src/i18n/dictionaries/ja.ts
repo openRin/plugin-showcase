@@ -79,7 +79,7 @@ export const showcaseAdmin = {
     bodyMdPlaceholder: "製品の詳細、リリースノート、インストール手順などを記載...",
     statusLabel: "公開状態",
     sortOrderLabel: "並び順",
-    includeInFeedLabel: "JSON Feed（/apps/feed.json）に含める",
+    includeInFeedLabel: "JSON Feed（/api/v1/showcase/feed.json）に含める",
     cancel: "キャンセル",
     save: "保存",
     saving: "保存中...",
