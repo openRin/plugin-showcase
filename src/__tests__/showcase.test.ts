@@ -7,8 +7,6 @@ import { RinPluginManifestSchema, v } from "@openrin/contracts";
 import { jsx, renderNode } from "@openrin/jsx";
 import type { SsrPageDefinition } from "@openrin/plugin-kernel/ssr";
 import { AppError } from "@openrin/server/errors";
-import { showcaseServerPlugin } from "../server.ts";
-import { resolveProductMutationCacheScope } from "../server/routes-admin.ts";
 import manifest from "../../rin.plugin.json" with { type: "json" };
 import { PLATFORM_ICON_DEFS, PLATFORM_LUCIDE_ICONS } from "../lib/platform-icons.ts";
 import { CreateShowcaseProductSchema } from "../lib/schemas.ts";
@@ -20,12 +18,12 @@ import {
   SHOWCASE_PLUGIN_ID,
 } from "../lib/types.ts";
 import { ensureShowcaseTables, SHOWCASE_MIGRATIONS } from "../migrations.ts";
-import { SHOWCASE_MCP_TOOLS } from "../server/mcp-tools.ts";
 import {
   buildShowcaseJsonFeed,
   JSON_FEED_CACHE_CONTROL,
   JSON_FEED_CONTENT_TYPE,
 } from "../server/feed.ts";
+import { SHOWCASE_MCP_TOOLS } from "../server/mcp-tools.ts";
 import {
   createShowcaseProduct,
   deleteShowcaseProduct,
@@ -35,9 +33,13 @@ import {
   updateShowcaseProduct,
   updateShowcaseProductStatus,
 } from "../server/repository.ts";
-import { createShowcaseAdminRoutes } from "../server/routes-admin.ts";
+import {
+  createShowcaseAdminRoutes,
+  resolveProductMutationCacheScope,
+} from "../server/routes-admin.ts";
 import { createShowcasePublicRoutes } from "../server/routes-public.ts";
 import { readShowcaseHomeSettings, writeShowcaseHomeSettings } from "../server/settings.ts";
+import { showcaseServerPlugin } from "../server.ts";
 import { buildShowcaseMirrorPaths, showcaseSsrPlugin } from "../ssr.tsx";
 
 function createSqliteD1(withSiteSettings = false): {
@@ -162,10 +164,7 @@ describe("manifest, docs & static guards", () => {
     expect(manifest.id).toBe(SHOWCASE_PLUGIN_ID);
     expect(manifest.defaultEnabled).toBe(true);
     expect("workerRoutes" in manifest).toBe(false);
-    expect(manifest.serverCapabilities.routes).toEqual([
-      "/v1/admin/showcase",
-      "/v1/showcase",
-    ]);
+    expect(manifest.serverCapabilities.routes).toEqual(["/v1/admin/showcase", "/v1/showcase"]);
     expect(manifest.serverCapabilities.publicReadRoutes).toEqual(["/v1/showcase"]);
     expect(Object.keys(manifest.i18n).sort()).toEqual(["en", "ja", "zh-CN", "zh-TW"]);
   });
@@ -292,7 +291,8 @@ describe("repository, XSS sanitization, migrations & JSON Feed 1.1", () => {
       ],
       screenshots: ["/api/v1/media/10", "https://cdn.example.com/shot2.png"],
       features: [{ title: "Offline First", description: "Works without network." }],
-      bodyMd: "## Hello\n\n<script>alert(1)</script>\n\n<img src=x onerror=\"alert(2)\">\n\n[bad](javascript:alert(3)) and **bold**",
+      bodyMd:
+        '## Hello\n\n<script>alert(1)</script>\n\n<img src=x onerror="alert(2)">\n\n[bad](javascript:alert(3)) and **bold**',
       status: "published",
       includeInFeed: true,
       sortOrder: 1,
@@ -302,7 +302,7 @@ describe("repository, XSS sanitization, migrations & JSON Feed 1.1", () => {
     expect(created.tags).toEqual(["iOS", "macOS"]);
     expect(created.bodyHtml).not.toContain("<script");
     expect(created.bodyHtml).not.toContain("onerror");
-    expect(created.bodyHtml).not.toContain("href=\"javascript:");
+    expect(created.bodyHtml).not.toContain('href="javascript:');
     expect(created.bodyHtml).toContain("<strong>bold</strong>");
 
     const fetched = await getShowcaseProductById(db, created.id);
@@ -422,18 +422,24 @@ describe("public routes, SSR views, homepage takeover & MCP", () => {
       }
       return c.json({ error: { code: "INTERNAL", message: String(err) } }, 500);
     });
-    const feedRes = await pub.fetch(new Request("https://example.com/feed.json"), { rawDb: db } as never);
+    const feedRes = await pub.fetch(new Request("https://example.com/feed.json"), {
+      rawDb: db,
+    } as never);
     expect(feedRes.status).toBe(200);
     expect(feedRes.headers.get("content-type")).toBe(JSON_FEED_CONTENT_TYPE);
     expect(feedRes.headers.get("access-control-allow-origin")).toBe("*");
     expect(feedRes.headers.get("cache-control")).toBe(JSON_FEED_CACHE_CONTROL);
 
-    const listRes = await pub.fetch(new Request("https://example.com/products"), { rawDb: db } as never);
+    const listRes = await pub.fetch(new Request("https://example.com/products"), {
+      rawDb: db,
+    } as never);
     expect(listRes.status).toBe(200);
     const listBody = (await listRes.json()) as { items: { slug: string }[] };
     expect(listBody.items.map((i) => i.slug)).toEqual(["public-app"]);
 
-    const draftRes = await pub.fetch(new Request("https://example.com/products/secret-draft"), { rawDb: db } as never);
+    const draftRes = await pub.fetch(new Request("https://example.com/products/secret-draft"), {
+      rawDb: db,
+    } as never);
     expect(draftRes.status).toBe(404);
   });
 
@@ -562,7 +568,13 @@ describe("public routes, SSR views, homepage takeover & MCP", () => {
 
     // 4. /apps/feed.json rawResponse
     const feedLoaded = await feedPage.load(
-      { path: "/apps/feed.json", url: new URL("https://example.com/apps/feed.json"), db, site: {}, preloadedSite: {} },
+      {
+        path: "/apps/feed.json",
+        url: new URL("https://example.com/apps/feed.json"),
+        db,
+        site: {},
+        preloadedSite: {},
+      },
       {},
     );
     expect(feedLoaded?.rawResponse?.contentType).toBe(JSON_FEED_CONTENT_TYPE);
@@ -579,7 +591,11 @@ describe("public routes, SSR views, homepage takeover & MCP", () => {
       status: "published",
     });
 
-    const offPaths = await buildShowcaseMirrorPaths({ db, locales: ["zh-CN", "en"], defaultLocale: "zh-CN" });
+    const offPaths = await buildShowcaseMirrorPaths({
+      db,
+      locales: ["zh-CN", "en"],
+      defaultLocale: "zh-CN",
+    });
     expect(offPaths).toContain("/apps");
     expect(offPaths).toContain("/apps/alpha-app");
     expect(offPaths).toContain("/en/apps");
@@ -587,7 +603,11 @@ describe("public routes, SSR views, homepage takeover & MCP", () => {
     expect(offPaths).not.toContain("/");
 
     await writeShowcaseHomeSettings(db, { mode: "gallery" });
-    const onPaths = await buildShowcaseMirrorPaths({ db, locales: ["zh-CN", "en"], defaultLocale: "zh-CN" });
+    const onPaths = await buildShowcaseMirrorPaths({
+      db,
+      locales: ["zh-CN", "en"],
+      defaultLocale: "zh-CN",
+    });
     expect(onPaths).toContain("/");
     expect(onPaths).toContain("/en/");
   });
@@ -607,10 +627,9 @@ describe("public routes, SSR views, homepage takeover & MCP", () => {
     const createdId = (created.data as { item: { id: number } }).item.id;
 
     await writeShowcaseHomeSettings(db, { mode: "product", productSlug: "mcp-app" });
-    const updated = await upsertTool.execute(
-      { slug: "mcp-app", name: "MCP App v2" },
-      { rawDb: db } as never,
-    );
+    const updated = await upsertTool.execute({ slug: "mcp-app", name: "MCP App v2" }, {
+      rawDb: db,
+    } as never);
     expect(updated.cacheScope).toBe("full");
 
     const listed = await listTool.execute({}, { rawDb: db } as never);

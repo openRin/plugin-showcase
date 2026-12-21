@@ -40,6 +40,7 @@ export const PUBLIC_LIST_LIMIT = 100;
 
 export const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const HTTP_URL_RE = /^https?:\/\//i;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject control characters and whitespace in URLs
 const CONTROL_OR_SPACE_RE = /[\s\x00-\x1f\x7f]/;
 const SAFE_RELATIVE_IMAGE_PREFIXES = ["/blob/", "/api/v1/media/"] as const;
 
@@ -97,10 +98,7 @@ export interface PaginatedShowcaseResult {
 }
 
 export function isProductPlatformOs(raw: unknown): raw is ProductPlatformOs {
-  return (
-    typeof raw === "string" &&
-    (PRODUCT_PLATFORM_OS_LIST as readonly string[]).includes(raw)
-  );
+  return typeof raw === "string" && (PRODUCT_PLATFORM_OS_LIST as readonly string[]).includes(raw);
 }
 
 export function isValidHttpUrl(raw: string): boolean {
@@ -253,4 +251,3 @@ export function parseFeaturesJson(raw: string | null | undefined): ShowcaseFeatu
     return [];
   }
 }
-

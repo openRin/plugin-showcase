@@ -92,9 +92,7 @@ export function renderShowcaseGalleryView({
         </div>
       )}
 
-      {afterContentSlot ? (
-        <div class="rin-showcase-slot">{afterContentSlot}</div>
-      ) : null}
+      {afterContentSlot ? <div class="rin-showcase-slot">{afterContentSlot}</div> : null}
     </section>
   );
 }
