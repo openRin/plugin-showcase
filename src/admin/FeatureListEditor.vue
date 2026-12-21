@@ -60,6 +60,7 @@ function removeItem(index: number): void {
             :model-value="feat.title"
             class="sc-flex-1"
             :placeholder="t('showcase.featureTitlePlaceholder')"
+            :aria-label="t('showcase.featureTitlePlaceholder')"
             :disabled="props.disabled"
             @update:model-value="updateItem(idx, { title: String($event) })"
           />
