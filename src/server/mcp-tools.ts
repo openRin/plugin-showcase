@@ -1,13 +1,7 @@
-import type { McpToolDefinition } from "@openrin/plugin-kernel/server";
 import { v } from "@openrin/contracts";
-import {
-  CreateShowcaseProductSchema,
-  UpdateShowcaseProductSchema,
-} from "../lib/schemas.ts";
-import {
-  ADMIN_PAGE_SIZE,
-  PRODUCT_PLATFORM_OS_LIST,
-} from "../lib/types.ts";
+import type { McpToolDefinition } from "@openrin/plugin-kernel/server";
+import { CreateShowcaseProductSchema, UpdateShowcaseProductSchema } from "../lib/schemas.ts";
+import { ADMIN_PAGE_SIZE, PRODUCT_PLATFORM_OS_LIST } from "../lib/types.ts";
 import { ensureShowcaseTables } from "../migrations.ts";
 import {
   createShowcaseProduct,
@@ -43,8 +37,7 @@ export const SHOWCASE_MCP_TOOLS: readonly McpToolDefinition[] = [
       await ensureShowcaseTables(db);
       const rawPage = Number(args.page ?? 1);
       const rawSize = Number(args.pageSize ?? ADMIN_PAGE_SIZE);
-      const status =
-        args.status === "published" || args.status === "draft" ? args.status : null;
+      const status = args.status === "published" || args.status === "draft" ? args.status : null;
       const result = await listShowcaseProducts(db, {
         page: Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1,
         pageSize:

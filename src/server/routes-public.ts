@@ -5,11 +5,7 @@ import { AppError } from "@openrin/server/errors";
 import { registerShowcaseServerErrors } from "../i18n/errors.ts";
 import { isValidSlug } from "../lib/types.ts";
 import { ensureShowcaseTables } from "../migrations.ts";
-import {
-  buildShowcaseJsonFeed,
-  JSON_FEED_CACHE_CONTROL,
-  JSON_FEED_CONTENT_TYPE,
-} from "./feed.ts";
+import { buildShowcaseJsonFeed, JSON_FEED_CACHE_CONTROL, JSON_FEED_CONTENT_TYPE } from "./feed.ts";
 import { getShowcaseProductBySlug, listPublishedShowcaseProducts } from "./repository.ts";
 
 function applyCors(c: { header(name: string, value: string): void }): void {

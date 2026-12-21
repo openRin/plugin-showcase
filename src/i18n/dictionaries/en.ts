@@ -25,7 +25,7 @@ export const showcaseAdmin = {
     edit: "Edit",
     view: "View page",
     delete: "Delete",
-    confirmDelete: "Delete \"{name}\"? This cannot be undone.",
+    confirmDelete: 'Delete "{name}"? This cannot be undone.',
     created: "Product created",
     updated: "Product updated",
     deleted: "Product deleted",

@@ -2,12 +2,16 @@ import type { RinD1Database } from "@openrin/contracts";
 import { renderSafeShowcaseMarkdown } from "../lib/markdown.ts";
 import type { CreateShowcaseProductInput, UpdateShowcaseProductInput } from "../lib/schemas.ts";
 import {
-  MAX_TAGS,
   MAX_TAG_LENGTH,
+  MAX_TAGS,
   type ShowcaseProductDTO,
   type ShowcaseStatus,
 } from "../lib/types.ts";
-import { getShowcaseProductById, type ShowcaseProductRow, toShowcaseProductDto } from "./repository.ts";
+import {
+  getShowcaseProductById,
+  type ShowcaseProductRow,
+  toShowcaseProductDto,
+} from "./repository.ts";
 
 function sanitizeTags(tags: readonly string[] | undefined): string[] {
   if (!tags) return [];
@@ -84,7 +88,13 @@ export async function updateShowcaseProduct(
     input.bodyMd !== undefined ? await renderSafeShowcaseMarkdown(nextBodyMd) : existing.bodyHtml;
   const nextStatus: ShowcaseStatus = input.status ?? existing.status;
   const nextIncludeInFeed =
-    input.includeInFeed !== undefined ? (input.includeInFeed ? 1 : 0) : existing.includeInFeed ? 1 : 0;
+    input.includeInFeed !== undefined
+      ? input.includeInFeed
+        ? 1
+        : 0
+      : existing.includeInFeed
+        ? 1
+        : 0;
 
   const row = await db
     .prepare(

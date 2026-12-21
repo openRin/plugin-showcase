@@ -49,7 +49,12 @@ export function renderShowcaseLandingView({
         <div class="rin-showcase-hero-top">
           <div class="rin-showcase-icon-frame rin-showcase-icon-frame--lg">
             {safeIcon ? (
-              <img src={safeIcon} alt={product.name} class="rin-showcase-icon-img" loading="eager" />
+              <img
+                src={safeIcon}
+                alt={product.name}
+                class="rin-showcase-icon-img"
+                loading="eager"
+              />
             ) : (
               <Icon icon={AppWindow} size={36} class="rin-showcase-icon-fallback" />
             )}
@@ -58,9 +63,7 @@ export function renderShowcaseLandingView({
           <div class="rin-showcase-hero-body">
             <div class="rin-showcase-title-row">
               <h1 class="rin-showcase-title">{product.name}</h1>
-              {product.version ? (
-                <span class="rin-showcase-version">{product.version}</span>
-              ) : null}
+              {product.version ? <span class="rin-showcase-version">{product.version}</span> : null}
               {product.category ? (
                 <span class="rin-showcase-category">{product.category}</span>
               ) : null}
@@ -132,9 +135,7 @@ export function renderShowcaseLandingView({
         </section>
       ) : null}
 
-      {afterContentSlot ? (
-        <div class="rin-showcase-slot">{afterContentSlot}</div>
-      ) : null}
+      {afterContentSlot ? <div class="rin-showcase-slot">{afterContentSlot}</div> : null}
 
       {needsProseEnhance ? (
         <div

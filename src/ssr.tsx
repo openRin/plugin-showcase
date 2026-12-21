@@ -3,7 +3,11 @@ import type { RinD1Database } from "@openrin/contracts";
 import type { SsrNode } from "@openrin/jsx";
 import { defineSsrPlugin, type SsrPageDefinition } from "@openrin/plugin-kernel/ssr";
 import type { RinTheme, ThemeSiteViewModel } from "@openrin/theme-sdk";
-import { getShowcaseNavLabel, getShowcasePublicCopy, registerShowcasePublicI18n } from "./i18n/public.ts";
+import {
+  getShowcaseNavLabel,
+  getShowcasePublicCopy,
+  registerShowcasePublicI18n,
+} from "./i18n/public.ts";
 import {
   buildShowcaseMirrorPathsForLocales,
   matchShowcaseFeedPath,
@@ -61,9 +65,7 @@ function readHomeSettingsFromSiteHint(
   return parseShowcaseHomeSettings(raw);
 }
 
-export async function buildShowcaseMirrorPaths(
-  ctx: ShowcaseMirrorPathsContext,
-): Promise<string[]> {
+export async function buildShowcaseMirrorPaths(ctx: ShowcaseMirrorPathsContext): Promise<string[]> {
   await ensureShowcaseTables(ctx.db);
   const [slugs, home] = await Promise.all([
     listPublishedShowcaseSlugs(ctx.db),

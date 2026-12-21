@@ -34,7 +34,9 @@ export async function readSiteMetaForFeed(
 ): Promise<{ title: string; description: string }> {
   try {
     const res = await db
-      .prepare("SELECT key, value_json FROM site_settings WHERE key IN ('site.name', 'site.description')")
+      .prepare(
+        "SELECT key, value_json FROM site_settings WHERE key IN ('site.name', 'site.description')",
+      )
       .all<{ key: string; value_json: string }>();
     let title = "Apps";
     let description = "";
@@ -61,7 +63,11 @@ export async function readSiteMetaForFeed(
 export async function writeShowcaseHomeSettings(
   db: RinD1Database,
   patch: UpdateShowcaseHomeSettingsInput,
-): Promise<{ settings: ShowcaseHomeSettings; previous: ShowcaseHomeSettings; homeChanged: boolean }> {
+): Promise<{
+  settings: ShowcaseHomeSettings;
+  previous: ShowcaseHomeSettings;
+  homeChanged: boolean;
+}> {
   const previous = await readShowcaseHomeSettings(db);
   const next = parseShowcaseHomeSettings({
     mode: patch.mode ?? previous.mode,

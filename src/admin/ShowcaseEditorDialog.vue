@@ -126,7 +126,9 @@ const hasInvalidPlatforms = computed(() =>
 
 const hasInvalidFeatures = computed(() => features.value.some((f) => !f.title.trim()));
 
-const iconInvalid = computed(() => iconUrl.value.trim().length > 0 && !isValidImageUrl(iconUrl.value));
+const iconInvalid = computed(
+  () => iconUrl.value.trim().length > 0 && !isValidImageUrl(iconUrl.value),
+);
 
 const canSubmit = computed(
   () =>

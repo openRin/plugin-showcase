@@ -11,11 +11,7 @@ import {
 } from "@openrin/ui";
 import { computed, ref, watch } from "vue";
 import type { UpdateShowcaseHomeSettingsInput } from "../lib/schemas.ts";
-import type {
-  ShowcaseHomeMode,
-  ShowcaseHomeSettings,
-  ShowcaseProductDTO,
-} from "../lib/types.ts";
+import type { ShowcaseHomeMode, ShowcaseHomeSettings, ShowcaseProductDTO } from "../lib/types.ts";
 
 const props = defineProps<{
   open: boolean;

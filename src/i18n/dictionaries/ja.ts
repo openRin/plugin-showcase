@@ -63,7 +63,8 @@ export const showcaseAdmin = {
     screenshotsPlaceholder: "アップロードまたは画像 URL を入力",
     addScreenshot: "追加",
     removeScreenshot: "スクリーンショットを削除",
-    invalidImageUrl: "有効な http(s)://、/blob/...、または /api/v1/media/... URL を入力してください",
+    invalidImageUrl:
+      "有効な http(s)://、/blob/...、または /api/v1/media/... URL を入力してください",
     platformsLabel: "プラットフォーム配布リンク",
     addPlatform: "プラットフォームを追加",
     removePlatform: "プラットフォームを削除",

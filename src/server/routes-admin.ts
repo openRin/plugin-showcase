@@ -15,11 +15,7 @@ import {
   type UpdateShowcaseStatusInput,
   UpdateShowcaseStatusSchema,
 } from "../lib/schemas.ts";
-import {
-  ADMIN_PAGE_SIZE,
-  SHOWCASE_CACHE_SCOPE,
-  type ShowcaseStatus,
-} from "../lib/types.ts";
+import { ADMIN_PAGE_SIZE, SHOWCASE_CACHE_SCOPE, type ShowcaseStatus } from "../lib/types.ts";
 import { ensureShowcaseTables } from "../migrations.ts";
 import {
   createShowcaseProduct,
@@ -87,7 +83,7 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
       const db = c.get("rawDb") ?? getDb();
       await ensureShowcaseTables(db);
       const input = c.req.valid<CreateShowcaseProductInput>("json");
-      let created;
+      let created: Awaited<ReturnType<typeof createShowcaseProduct>>;
       try {
         created = await createShowcaseProduct(db, input);
       } catch (err) {
@@ -109,7 +105,7 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
       await ensureShowcaseTables(db);
       const id = parseProductId(c.req.param("id"));
       const input = c.req.valid<UpdateShowcaseProductInput>("json");
-      let updated;
+      let updated: Awaited<ReturnType<typeof updateShowcaseProduct>>;
       try {
         updated = await updateShowcaseProduct(db, id, input);
       } catch (err) {
