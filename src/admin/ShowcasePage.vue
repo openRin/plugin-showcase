@@ -62,7 +62,9 @@ useTopbarPublicLink(() => ({
         <form class="sc-search-form" @submit.prevent="handleSearch">
           <RinInput
             v-model="query"
+            type="search"
             :placeholder="t('showcase.searchPlaceholder')"
+            :aria-label="t('showcase.searchPlaceholder')"
             @update:model-value="handleSearch"
           />
         </form>

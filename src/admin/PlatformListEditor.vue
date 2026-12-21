@@ -89,6 +89,7 @@ function isUrlInvalid(url: string): boolean {
         <RinInput
           :model-value="item.label"
           :placeholder="t('showcase.platformLabelPlaceholder')"
+          :aria-label="t('showcase.platformLabelPlaceholder')"
           :disabled="props.disabled"
           @update:model-value="updateItem(idx, { label: String($event) })"
         />
@@ -96,7 +97,9 @@ function isUrlInvalid(url: string): boolean {
       <div class="sc-platform-url">
         <RinInput
           :model-value="item.url"
+          type="url"
           :placeholder="t('showcase.platformUrlPlaceholder')"
+          :aria-label="t('showcase.platformUrlPlaceholder')"
           :error="isUrlInvalid(item.url) ? t('showcase.platformUrlInvalid') : undefined"
           :disabled="props.disabled"
           @update:model-value="updateItem(idx, { url: String($event) })"
