@@ -2,7 +2,6 @@ import type { RinD1Database } from "@openrin/contracts";
 import { Router } from "@openrin/contracts/router";
 import type { ServerEnv } from "@openrin/server";
 import { requirePermission } from "@openrin/server/auth";
-import { setCacheScope } from "@openrin/server/cache-scope";
 import { AppError, validateJson } from "@openrin/server/errors";
 import { registerShowcaseServerErrors } from "../i18n/errors.ts";
 import {
@@ -92,7 +91,6 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
         }
         throw err;
       }
-      setCacheScope(c, await resolveProductMutationCacheScope(db, [created.slug]));
       return c.json({ item: created }, 201);
     },
   );
@@ -115,10 +113,6 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
         throw err;
       }
       if (!updated) throw new AppError("NOT_FOUND", 404, "showcase.notFound");
-      setCacheScope(
-        c,
-        await resolveProductMutationCacheScope(db, [updated.previousSlug, updated.item.slug]),
-      );
       return c.json({ item: updated.item });
     },
   );
@@ -133,7 +127,6 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
       const input = c.req.valid<UpdateShowcaseStatusInput>("json");
       const updated = await updateShowcaseProductStatus(db, id, input.status);
       if (!updated) throw new AppError("NOT_FOUND", 404, "showcase.notFound");
-      setCacheScope(c, await resolveProductMutationCacheScope(db, [updated.slug]));
       return c.json({ item: updated });
     },
   );
@@ -144,7 +137,6 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
     const id = parseProductId(c.req.param("id"));
     const deleted = await deleteShowcaseProduct(db, id);
     if (!deleted) throw new AppError("NOT_FOUND", 404, "showcase.notFound");
-    setCacheScope(c, await resolveProductMutationCacheScope(db, [deleted.slug]));
     return c.json({ ok: true });
   });
 
@@ -160,8 +152,7 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
     async (c) => {
       const db = c.get("rawDb") ?? getDb();
       const patch = c.req.valid<UpdateShowcaseHomeSettingsInput>("json");
-      const { settings, homeChanged } = await writeShowcaseHomeSettings(db, patch);
-      setCacheScope(c, homeChanged ? "full" : SHOWCASE_CACHE_SCOPE);
+      const { settings } = await writeShowcaseHomeSettings(db, patch);
       return c.json({ settings });
     },
   );
