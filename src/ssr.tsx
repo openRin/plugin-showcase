@@ -21,7 +21,7 @@ import {
   SHOWCASE_PLUGIN_ID,
   type ShowcaseProductDTO,
 } from "./lib/types.ts";
-import { ensureShowcaseTables } from "./migrations.ts";
+import { withShowcaseSchema } from "./migrations.ts";
 import {
   buildShowcaseJsonFeed,
   JSON_FEED_CACHE_CONTROL,
@@ -66,9 +66,8 @@ function readHomeSettingsFromSiteHint(
 }
 
 export async function buildShowcaseMirrorPaths(ctx: ShowcaseMirrorPathsContext): Promise<string[]> {
-  await ensureShowcaseTables(ctx.db);
   const [slugs, home] = await Promise.all([
-    listPublishedShowcaseSlugs(ctx.db),
+    withShowcaseSchema(ctx.db, () => listPublishedShowcaseSlugs(ctx.db)),
     readShowcaseHomeSettings(ctx.db),
   ]);
   return buildShowcaseMirrorPathsForLocales(
@@ -199,9 +198,8 @@ export const showcaseSsrPlugin = defineSsrPlugin({
         const settings = readHomeSettingsFromSiteHint(preloadedSite ?? siteHint);
         if (!settings || settings.mode === "off") return null;
 
-        await ensureShowcaseTables(db);
         if (settings.mode === "gallery") {
-          const products = await listPublishedShowcaseProducts(db);
+          const products = await withShowcaseSchema(db, () => listPublishedShowcaseProducts(db));
           return {
             data: { kind: "gallery", products },
             site: preloadedSite,
@@ -209,7 +207,9 @@ export const showcaseSsrPlugin = defineSsrPlugin({
           };
         }
         if (!settings.productSlug) return null;
-        const product = await getShowcaseProductBySlug(db, settings.productSlug, true);
+        const product = await withShowcaseSchema(db, () =>
+          getShowcaseProductBySlug(db, settings.productSlug, true),
+        );
         if (!product) return null;
         return {
           data: { kind: "product", product, isHome: true },
@@ -238,8 +238,7 @@ export const showcaseSsrPlugin = defineSsrPlugin({
       mirrorPaths: buildShowcaseMirrorPaths,
       match: matchShowcaseGalleryPath,
       async load({ db, preloadedSite }) {
-        await ensureShowcaseTables(db);
-        const products = await listPublishedShowcaseProducts(db);
+        const products = await withShowcaseSchema(db, () => listPublishedShowcaseProducts(db));
         return {
           data: { kind: "gallery", products },
           site: preloadedSite,
@@ -262,8 +261,9 @@ export const showcaseSsrPlugin = defineSsrPlugin({
       async load({ db, preloadedSite }, params) {
         const slug = params.slug ?? "";
         if (!slug) return null;
-        await ensureShowcaseTables(db);
-        const product = await getShowcaseProductBySlug(db, slug, true);
+        const product = await withShowcaseSchema(db, () =>
+          getShowcaseProductBySlug(db, slug, true),
+        );
         if (!product) return null;
         return {
           data: { kind: "product", product, isHome: false },

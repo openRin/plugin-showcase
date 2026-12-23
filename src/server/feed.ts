@@ -1,6 +1,6 @@
 import type { RinD1Database } from "@openrin/contracts";
 import type { ProductPlatformLink, ShowcaseProductDTO } from "../lib/types.ts";
-import { ensureShowcaseTables } from "../migrations.ts";
+import { withShowcaseSchema } from "../migrations.ts";
 import { listFeedShowcaseProducts } from "./repository.ts";
 import { readShowcaseHomeSettings, readSiteMetaForFeed } from "./settings.ts";
 
@@ -76,10 +76,9 @@ export async function buildShowcaseJsonFeed(
   db: RinD1Database,
   origin: string,
 ): Promise<ShowcaseJsonFeed> {
-  await ensureShowcaseTables(db);
   const cleanOrigin = origin.replace(/\/+$/, "");
   const [products, settings, siteMeta] = await Promise.all([
-    listFeedShowcaseProducts(db),
+    withShowcaseSchema(db, () => listFeedShowcaseProducts(db)),
     readShowcaseHomeSettings(db),
     readSiteMetaForFeed(db),
   ]);

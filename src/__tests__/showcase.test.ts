@@ -4,8 +4,10 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import { RinPluginManifestSchema, v } from "@openrin/contracts";
+import { Router } from "@openrin/contracts/router";
 import { jsx, renderNode } from "@openrin/jsx";
 import type { SsrPageDefinition } from "@openrin/plugin-kernel/ssr";
+import type { ServerEnv } from "@openrin/server";
 import { AppError } from "@openrin/server/errors";
 import manifest from "../../rin.plugin.json" with { type: "json" };
 import { PLATFORM_ICON_DEFS, PLATFORM_LUCIDE_ICONS } from "../lib/platform-icons.ts";
@@ -17,7 +19,7 @@ import {
   SHOWCASE_HOME_SETTING_KEY,
   SHOWCASE_PLUGIN_ID,
 } from "../lib/types.ts";
-import { ensureShowcaseTables, SHOWCASE_MIGRATIONS } from "../migrations.ts";
+import { ensureShowcaseTables, SHOWCASE_MIGRATIONS, withShowcaseSchema } from "../migrations.ts";
 import {
   buildShowcaseJsonFeed,
   JSON_FEED_CACHE_CONTROL,
@@ -47,6 +49,8 @@ function createSqliteD1(withSiteSettings = false): {
   raw: Database;
   getPrepareCount: () => number;
   resetPrepareCount: () => void;
+  getDdlCount: () => number;
+  resetDdlCount: () => void;
 } {
   const raw = new Database(":memory:");
   if (withSiteSettings) {
@@ -58,6 +62,7 @@ function createSqliteD1(withSiteSettings = false): {
     )`);
   }
   let prepareCount = 0;
+  let ddlCount = 0;
 
   const makeStmt = (sql: string, params: unknown[] = []): RinD1PreparedStatement => {
     const stmt = {
@@ -96,6 +101,9 @@ function createSqliteD1(withSiteSettings = false): {
   const db = {
     prepare(sql: string) {
       prepareCount += 1;
+      if (/^\s*(?:CREATE|ALTER|DROP)\b/i.test(sql)) {
+        ddlCount += 1;
+      }
       return makeStmt(sql);
     },
     async batch(statements: RinD1PreparedStatement[]) {
@@ -106,6 +114,9 @@ function createSqliteD1(withSiteSettings = false): {
       return results;
     },
     async exec(sql: string) {
+      if (/^\s*(?:CREATE|ALTER|DROP)\b/i.test(sql)) {
+        ddlCount += 1;
+      }
       raw.exec(sql);
       return { count: 1, duration: 0 };
     },
@@ -117,6 +128,10 @@ function createSqliteD1(withSiteSettings = false): {
     getPrepareCount: () => prepareCount,
     resetPrepareCount: () => {
       prepareCount = 0;
+    },
+    getDdlCount: () => ddlCount,
+    resetDdlCount: () => {
+      ddlCount = 0;
     },
   };
 }
@@ -709,5 +724,311 @@ describe("public routes, SSR views, homepage takeover & MCP", () => {
       rawDb: db,
     } as never);
     expect([401, 403]).toContain(unauth.status);
+  });
+});
+
+describe("lazy schema fallback on read paths", () => {
+  function createAuthedAdminRouter(db: RinD1Database) {
+    const wrapper = new Router<ServerEnv>();
+    wrapper.use("*", async (c, next) => {
+      c.set("user", { id: 1, role: "admin" } as never);
+      c.set("rawDb", db as never);
+      await next();
+    });
+    wrapper.route(
+      "/",
+      createShowcaseAdminRoutes(() => db),
+    );
+    wrapper.onError((err, c) => {
+      if (err instanceof AppError) {
+        return c.json({ error: { code: err.code, message: err.messageKey } }, err.status as never);
+      }
+      return c.json({ error: { code: "INTERNAL", message: String(err) } }, 500);
+    });
+    return wrapper;
+  }
+
+  function createPublicRouter(db: RinD1Database) {
+    const pub = createShowcasePublicRoutes(() => db);
+    pub.onError((err, c) => {
+      if (err instanceof AppError) {
+        return c.json({ error: { code: err.code, message: err.messageKey } }, err.status as never);
+      }
+      return c.json({ error: { code: "INTERNAL", message: String(err) } }, 500);
+    });
+    return pub;
+  }
+
+  test("withShowcaseSchema skips DDL when schema exists, initializes once on missing schema, and rethrows non-schema errors", async () => {
+    const { db, raw, getDdlCount, resetDdlCount } = createSqliteD1(false);
+    raw.exec(SHOWCASE_MIGRATIONS[0]!.sql);
+
+    resetDdlCount();
+    const ok = await withShowcaseSchema(db, () => listShowcaseProducts(db));
+    expect(ok.total).toBe(0);
+    expect(getDdlCount()).toBe(0);
+
+    const fresh = createSqliteD1(false);
+    const createdCount = await withShowcaseSchema(fresh.db, () => listShowcaseProducts(fresh.db));
+    expect(createdCount.total).toBe(0);
+    expect(fresh.getDdlCount()).toBe(2);
+
+    fresh.resetDdlCount();
+    await expect(
+      withShowcaseSchema(fresh.db, async () => {
+        throw new Error("D1 network timeout");
+      }),
+    ).rejects.toThrow("D1 network timeout");
+    expect(fresh.getDdlCount()).toBe(0);
+  });
+
+  test("all read paths execute 0 DDL statements when tables already exist on a cold DB handle", async () => {
+    const { db, raw, getDdlCount, resetDdlCount } = createSqliteD1(true);
+    // Pre-create tables directly via raw SQLite so `db` is NOT in `ensuredDbs`
+    raw.exec(SHOWCASE_MIGRATIONS[0]!.sql);
+    await createShowcaseProduct(db, {
+      slug: "cold-app",
+      name: "Cold App",
+      status: "published",
+      includeInFeed: true,
+    });
+    resetDdlCount();
+
+    const pub = createPublicRouter(db);
+    const listRes = await pub.fetch(new Request("https://example.com/products"), {
+      rawDb: db,
+    } as never);
+    expect(listRes.status).toBe(200);
+    expect(((await listRes.json()) as { items: { slug: string }[] }).items[0]?.slug).toBe(
+      "cold-app",
+    );
+
+    const slugRes = await pub.fetch(new Request("https://example.com/products/cold-app"), {
+      rawDb: db,
+    } as never);
+    expect(slugRes.status).toBe(200);
+    expect(((await slugRes.json()) as { item: { slug: string } }).item.slug).toBe("cold-app");
+
+    const feed = await buildShowcaseJsonFeed(db, "https://apps.example.com");
+    expect(feed.items).toHaveLength(1);
+
+    const adminRouter = createAuthedAdminRouter(db);
+    const adminListRes = await adminRouter.fetch(new Request("https://example.com/products"), {
+      rawDb: db,
+    } as never);
+    expect(adminListRes.status).toBe(200);
+    expect(((await adminListRes.json()) as { total: number }).total).toBe(1);
+
+    const mirrorPaths = await buildShowcaseMirrorPaths({
+      db,
+      locales: ["zh-CN", "en"],
+      defaultLocale: "zh-CN",
+    });
+    expect(mirrorPaths).toContain("/apps/cold-app");
+
+    const pages = captureSsrPages();
+    const homeGallery = await pages.get("showcase-home")!.load(
+      {
+        path: "/",
+        url: new URL("https://example.com/"),
+        db,
+        site: {},
+        preloadedSite: { publicSettings: { [SHOWCASE_HOME_SETTING_KEY]: { mode: "gallery" } } },
+      },
+      {},
+    );
+    expect(homeGallery?.data).toMatchObject({ kind: "gallery" });
+
+    const homeProduct = await pages.get("showcase-home")!.load(
+      {
+        path: "/",
+        url: new URL("https://example.com/"),
+        db,
+        site: {},
+        preloadedSite: {
+          publicSettings: {
+            [SHOWCASE_HOME_SETTING_KEY]: { mode: "product", productSlug: "cold-app" },
+          },
+        },
+      },
+      {},
+    );
+    expect(homeProduct?.data).toMatchObject({ kind: "product" });
+
+    const gallery = await pages.get("showcase-gallery")!.load(
+      {
+        path: "/apps",
+        url: new URL("https://example.com/apps"),
+        db,
+        site: {},
+        preloadedSite: {},
+      },
+      {},
+    );
+    expect(gallery?.data).toMatchObject({ kind: "gallery" });
+
+    const product = await pages.get("showcase-product")!.load(
+      {
+        path: "/apps/cold-app",
+        url: new URL("https://example.com/apps/cold-app"),
+        db,
+        site: {},
+        preloadedSite: {},
+      },
+      { slug: "cold-app" },
+    );
+    expect(product?.data).toMatchObject({ kind: "product" });
+
+    const listTool = SHOWCASE_MCP_TOOLS.find((t) => t.name === "list_showcase_products")!;
+    const mcpResult = await listTool.execute({}, { rawDb: db } as never);
+    expect((mcpResult.data as { total: number }).total).toBe(1);
+
+    expect(getDdlCount()).toBe(0);
+  });
+
+  test("all read paths auto-initialize missing tables once and skip DDL on retry", async () => {
+    const cases: { name: string; run: (db: RinD1Database) => Promise<void> }[] = [
+      {
+        name: "GET /products",
+        async run(db) {
+          const res = await createPublicRouter(db).fetch(
+            new Request("https://example.com/products"),
+            { rawDb: db } as never,
+          );
+          expect(res.status).toBe(200);
+          expect(await res.json()).toEqual({ items: [] });
+        },
+      },
+      {
+        name: "GET /products/:slug",
+        async run(db) {
+          const res = await createPublicRouter(db).fetch(
+            new Request("https://example.com/products/missing-app"),
+            { rawDb: db } as never,
+          );
+          expect(res.status).toBe(404);
+        },
+      },
+      {
+        name: "buildShowcaseJsonFeed",
+        async run(db) {
+          const feed = await buildShowcaseJsonFeed(db, "https://apps.example.com");
+          expect(feed.items).toEqual([]);
+        },
+      },
+      {
+        name: "admin GET /products",
+        async run(db) {
+          const res = await createAuthedAdminRouter(db).fetch(
+            new Request("https://example.com/products"),
+            { rawDb: db } as never,
+          );
+          expect(res.status).toBe(200);
+          expect(((await res.json()) as { total: number }).total).toBe(0);
+        },
+      },
+      {
+        name: "buildShowcaseMirrorPaths",
+        async run(db) {
+          const paths = await buildShowcaseMirrorPaths({ db });
+          expect(paths).toEqual(["/apps"]);
+        },
+      },
+      {
+        name: "SSR showcase-home (gallery)",
+        async run(db) {
+          const pages = captureSsrPages();
+          const loaded = await pages.get("showcase-home")!.load(
+            {
+              path: "/",
+              url: new URL("https://example.com/"),
+              db,
+              site: {},
+              preloadedSite: {
+                publicSettings: { [SHOWCASE_HOME_SETTING_KEY]: { mode: "gallery" } },
+              },
+            },
+            {},
+          );
+          expect(loaded?.data).toEqual({ kind: "gallery", products: [] });
+        },
+      },
+      {
+        name: "SSR showcase-home (product)",
+        async run(db) {
+          const pages = captureSsrPages();
+          const loaded = await pages.get("showcase-home")!.load(
+            {
+              path: "/",
+              url: new URL("https://example.com/"),
+              db,
+              site: {},
+              preloadedSite: {
+                publicSettings: {
+                  [SHOWCASE_HOME_SETTING_KEY]: { mode: "product", productSlug: "missing-app" },
+                },
+              },
+            },
+            {},
+          );
+          expect(loaded).toBeNull();
+        },
+      },
+      {
+        name: "SSR showcase-gallery",
+        async run(db) {
+          const pages = captureSsrPages();
+          const loaded = await pages.get("showcase-gallery")!.load(
+            {
+              path: "/apps",
+              url: new URL("https://example.com/apps"),
+              db,
+              site: {},
+              preloadedSite: {},
+            },
+            {},
+          );
+          expect(loaded?.data).toEqual({ kind: "gallery", products: [] });
+        },
+      },
+      {
+        name: "SSR showcase-product",
+        async run(db) {
+          const pages = captureSsrPages();
+          const loaded = await pages.get("showcase-product")!.load(
+            {
+              path: "/apps/missing-app",
+              url: new URL("https://example.com/apps/missing-app"),
+              db,
+              site: {},
+              preloadedSite: {},
+            },
+            { slug: "missing-app" },
+          );
+          expect(loaded).toBeNull();
+        },
+      },
+      {
+        name: "MCP list_showcase_products",
+        async run(db) {
+          const listTool = SHOWCASE_MCP_TOOLS.find((t) => t.name === "list_showcase_products")!;
+          const res = await listTool.execute({}, { rawDb: db } as never);
+          expect((res.data as { total: number }).total).toBe(0);
+        },
+      },
+    ];
+
+    for (const entry of cases) {
+      const { db, getDdlCount, resetDdlCount } = createSqliteD1(true);
+      await entry.run(db);
+      expect({ case: entry.name, ddl: getDdlCount() }).toEqual({ case: entry.name, ddl: 2 });
+
+      resetDdlCount();
+      await entry.run(db);
+      expect({ case: entry.name, ddlAfter: getDdlCount() }).toEqual({
+        case: entry.name,
+        ddlAfter: 0,
+      });
+    }
   });
 });
