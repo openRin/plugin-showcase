@@ -60,4 +60,19 @@ export async function ensureShowcaseTables(db: RinD1Database): Promise<void> {
   return task;
 }
 
+export function isMissingShowcaseSchemaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /no such (?:table|column)/i.test(msg);
+}
+
+export async function withShowcaseSchema<T>(db: RinD1Database, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!isMissingShowcaseSchemaError(err)) throw err;
+    await ensureShowcaseTables(db);
+    return fn();
+  }
+}
+
 export default SHOWCASE_MIGRATIONS;
