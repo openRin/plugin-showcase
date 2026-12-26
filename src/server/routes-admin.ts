@@ -14,8 +14,13 @@ import {
   type UpdateShowcaseStatusInput,
   UpdateShowcaseStatusSchema,
 } from "../lib/schemas.ts";
-import { ADMIN_PAGE_SIZE, SHOWCASE_CACHE_SCOPE, type ShowcaseStatus } from "../lib/types.ts";
-import { ensureShowcaseTables, withShowcaseSchema } from "../migrations.ts";
+import {
+  ADMIN_PAGE_SIZE,
+  MAX_ADMIN_PAGE_SIZE,
+  SHOWCASE_CACHE_SCOPE,
+  type ShowcaseStatus,
+} from "../lib/types.ts";
+import { ensureShowcaseTables, withShowcaseReadFallback } from "../migrations.ts";
 import {
   createShowcaseProduct,
   deleteShowcaseProduct,
@@ -70,8 +75,14 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
     const pageSize = Number(c.req.query("pageSize") ?? String(ADMIN_PAGE_SIZE)) || ADMIN_PAGE_SIZE;
     const status = parseStatusFilter(c.req.query("status"));
     const query = c.req.query("q") ?? "";
-    const result = await withShowcaseSchema(db, () =>
-      listShowcaseProducts(db, { page, pageSize, status, query }),
+    const result = await withShowcaseReadFallback(
+      () => listShowcaseProducts(db, { page, pageSize, status, query }),
+      {
+        items: [],
+        total: 0,
+        page: Math.max(1, Math.floor(page)),
+        pageSize: Math.min(MAX_ADMIN_PAGE_SIZE, Math.max(1, Math.floor(pageSize))),
+      },
     );
     return c.json(result);
   });
