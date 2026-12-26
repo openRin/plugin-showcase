@@ -60,9 +60,31 @@ export async function ensureShowcaseTables(db: RinD1Database): Promise<void> {
   return task;
 }
 
+const MAX_ERROR_CAUSE_DEPTH = 5;
+
 export function isMissingShowcaseSchemaError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  return /no such (?:table|column)/i.test(msg);
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  for (let depth = 0; depth <= MAX_ERROR_CAUSE_DEPTH && current != null; depth += 1) {
+    if (seen.has(current)) return false;
+    seen.add(current);
+    const msg = current instanceof Error ? current.message : String(current);
+    if (/no such (?:table|column)/i.test(msg)) return true;
+    current =
+      typeof current === "object" && "cause" in current
+        ? (current as { cause?: unknown }).cause
+        : undefined;
+  }
+  return false;
+}
+
+export async function withShowcaseReadFallback<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (isMissingShowcaseSchemaError(err)) return fallback;
+    throw err;
+  }
 }
 
 export async function withShowcaseSchema<T>(db: RinD1Database, fn: () => Promise<T>): Promise<T> {

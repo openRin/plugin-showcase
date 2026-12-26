@@ -19,7 +19,13 @@ import {
   SHOWCASE_HOME_SETTING_KEY,
   SHOWCASE_PLUGIN_ID,
 } from "../lib/types.ts";
-import { ensureShowcaseTables, SHOWCASE_MIGRATIONS, withShowcaseSchema } from "../migrations.ts";
+import {
+  ensureShowcaseTables,
+  isMissingShowcaseSchemaError,
+  SHOWCASE_MIGRATIONS,
+  withShowcaseReadFallback,
+  withShowcaseSchema,
+} from "../migrations.ts";
 import {
   buildShowcaseJsonFeed,
   JSON_FEED_CACHE_CONTROL,
@@ -44,7 +50,10 @@ import { readShowcaseHomeSettings, writeShowcaseHomeSettings } from "../server/s
 import { showcaseServerPlugin } from "../server.ts";
 import { buildShowcaseMirrorPaths, showcaseSsrPlugin } from "../ssr.tsx";
 
-function createSqliteD1(withSiteSettings = false): {
+function createSqliteD1(
+  withSiteSettings = false,
+  readOnly = false,
+): {
   db: RinD1Database;
   raw: Database;
   getPrepareCount: () => number;
@@ -63,6 +72,19 @@ function createSqliteD1(withSiteSettings = false): {
   }
   let prepareCount = 0;
   let ddlCount = 0;
+  const isDdlOrPragma = (sql: string) => /^\s*(?:CREATE|ALTER|DROP|PRAGMA)\b/i.test(sql);
+
+  const assertWritableSql = (sql: string) => {
+    if (isDdlOrPragma(sql)) {
+      ddlCount += 1;
+      if (readOnly) {
+        throw new Error(`Unexpected DDL/PRAGMA on read-only D1: ${sql}`);
+      }
+    }
+    if (readOnly && /^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql)) {
+      throw new Error(`Unexpected write on read-only D1: ${sql}`);
+    }
+  };
 
   const makeStmt = (sql: string, params: unknown[] = []): RinD1PreparedStatement => {
     const stmt = {
@@ -101,9 +123,7 @@ function createSqliteD1(withSiteSettings = false): {
   const db = {
     prepare(sql: string) {
       prepareCount += 1;
-      if (/^\s*(?:CREATE|ALTER|DROP)\b/i.test(sql)) {
-        ddlCount += 1;
-      }
+      assertWritableSql(sql);
       return makeStmt(sql);
     },
     async batch(statements: RinD1PreparedStatement[]) {
@@ -114,9 +134,7 @@ function createSqliteD1(withSiteSettings = false): {
       return results;
     },
     async exec(sql: string) {
-      if (/^\s*(?:CREATE|ALTER|DROP)\b/i.test(sql)) {
-        ddlCount += 1;
-      }
+      assertWritableSql(sql);
       raw.exec(sql);
       return { count: 1, duration: 0 };
     },
@@ -178,6 +196,7 @@ describe("manifest, docs & static guards", () => {
     expect(manifest.manifestVersion).toBe(2);
     expect(manifest.id).toBe(SHOWCASE_PLUGIN_ID);
     expect(manifest.defaultEnabled).toBe(true);
+    expect(manifest.affectsPublicSite).toBe(true);
     expect("workerRoutes" in manifest).toBe(false);
     expect(manifest.serverCapabilities.routes).toEqual(["/v1/admin/showcase", "/v1/showcase"]);
     expect(manifest.serverCapabilities.publicReadRoutes).toEqual(["/v1/showcase"]);
@@ -886,7 +905,60 @@ describe("lazy schema fallback on read paths", () => {
     expect(getDdlCount()).toBe(0);
   });
 
-  test("all read paths auto-initialize missing tables once and skip DDL on retry", async () => {
+  test("isMissingShowcaseSchemaError walks err.cause up to depth 5 safely", () => {
+    expect(isMissingShowcaseSchemaError(new Error("no such table: showcase_products"))).toBe(true);
+    expect(isMissingShowcaseSchemaError(new Error("SQLITE_ERROR: No such column: foo"))).toBe(true);
+    expect(isMissingShowcaseSchemaError("no such table: showcase_products")).toBe(true);
+    expect(isMissingShowcaseSchemaError(null)).toBe(false);
+    expect(isMissingShowcaseSchemaError(undefined)).toBe(false);
+    expect(isMissingShowcaseSchemaError(new Error("D1 timeout"))).toBe(false);
+
+    const wrap = (inner: unknown, hops: number): Error => {
+      let current: unknown = inner;
+      for (let i = 0; i < hops; i += 1) {
+        current = new Error(`layer ${i}`, { cause: current });
+      }
+      return current as Error;
+    };
+
+    const root = new Error("D1_ERROR: no such table: showcase_products");
+    expect(isMissingShowcaseSchemaError(wrap(root, 1))).toBe(true);
+    expect(isMissingShowcaseSchemaError(wrap(root, 5))).toBe(true);
+    expect(isMissingShowcaseSchemaError(wrap(root, 6))).toBe(false);
+
+    const a: { message: string; cause?: unknown } = { message: "cycle a" };
+    const b: { message: string; cause?: unknown } = { message: "cycle b", cause: a };
+    a.cause = b;
+    expect(isMissingShowcaseSchemaError(a)).toBe(false);
+  });
+
+  test("withShowcaseReadFallback returns fallback on missing schema (including cause) and rethrows others", async () => {
+    const wrapped = new Error("query failed", {
+      cause: new Error("no such table: showcase_products"),
+    });
+    const fallback = await withShowcaseReadFallback(async () => {
+      throw wrapped;
+    }, []);
+    expect(fallback).toEqual([]);
+
+    await expect(
+      withShowcaseReadFallback(async () => {
+        throw new Error("D1 network timeout");
+      }, []),
+    ).rejects.toThrow("D1 network timeout");
+  });
+
+  test("styles.less defines focus-visible outlines and prefers-reduced-motion resets", () => {
+    const styles = readFileSync(resolve(import.meta.dir, "../styles.less"), "utf8");
+    expect(styles).toContain(".rin-showcase-back:focus-visible");
+    expect(styles).toContain(".rin-showcase-cta:focus-visible");
+    expect(styles).toContain(".rin-showcase-card:focus-visible");
+    expect(styles).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(styles).toContain("transition: none");
+    expect(styles).toContain("transform: none");
+  });
+
+  test("all public routes, SSR loaders, and admin list return empty/404 with 0 DDL/PRAGMA on cold read-only D1", async () => {
     const cases: { name: string; run: (db: RinD1Database) => Promise<void> }[] = [
       {
         name: "GET /products",
@@ -910,6 +982,18 @@ describe("lazy schema fallback on read paths", () => {
         },
       },
       {
+        name: "GET /feed.json",
+        async run(db) {
+          const res = await createPublicRouter(db).fetch(
+            new Request("https://example.com/feed.json"),
+            { rawDb: db } as never,
+          );
+          expect(res.status).toBe(200);
+          const body = (await res.json()) as { items: unknown[] };
+          expect(body.items).toEqual([]);
+        },
+      },
+      {
         name: "buildShowcaseJsonFeed",
         async run(db) {
           const feed = await buildShowcaseJsonFeed(db, "https://apps.example.com");
@@ -920,11 +1004,11 @@ describe("lazy schema fallback on read paths", () => {
         name: "admin GET /products",
         async run(db) {
           const res = await createAuthedAdminRouter(db).fetch(
-            new Request("https://example.com/products"),
+            new Request("https://example.com/products?page=0&pageSize=999"),
             { rawDb: db } as never,
           );
           expect(res.status).toBe(200);
-          expect(((await res.json()) as { total: number }).total).toBe(0);
+          expect(await res.json()).toEqual({ items: [], total: 0, page: 1, pageSize: 50 });
         },
       },
       {
@@ -932,6 +1016,25 @@ describe("lazy schema fallback on read paths", () => {
         async run(db) {
           const paths = await buildShowcaseMirrorPaths({ db });
           expect(paths).toEqual(["/apps"]);
+        },
+      },
+      {
+        name: "SSR showcase-feed",
+        async run(db) {
+          const pages = captureSsrPages();
+          const loaded = await pages.get("showcase-feed")!.load(
+            {
+              path: "/apps/feed.json",
+              url: new URL("https://example.com/apps/feed.json"),
+              db,
+              site: {},
+              preloadedSite: {},
+            },
+            {},
+          );
+          expect(loaded?.rawResponse?.status).toBe(200);
+          const body = JSON.parse(loaded!.rawResponse!.body) as { items: unknown[] };
+          expect(body.items).toEqual([]);
         },
       },
       {
@@ -1008,27 +1111,28 @@ describe("lazy schema fallback on read paths", () => {
           expect(loaded).toBeNull();
         },
       },
-      {
-        name: "MCP list_showcase_products",
-        async run(db) {
-          const listTool = SHOWCASE_MCP_TOOLS.find((t) => t.name === "list_showcase_products")!;
-          const res = await listTool.execute({}, { rawDb: db } as never);
-          expect((res.data as { total: number }).total).toBe(0);
-        },
-      },
     ];
 
     for (const entry of cases) {
-      const { db, getDdlCount, resetDdlCount } = createSqliteD1(true);
+      const { db, getDdlCount } = createSqliteD1(true, true);
       await entry.run(db);
-      expect({ case: entry.name, ddl: getDdlCount() }).toEqual({ case: entry.name, ddl: 2 });
-
-      resetDdlCount();
-      await entry.run(db);
-      expect({ case: entry.name, ddlAfter: getDdlCount() }).toEqual({
+      expect({ case: entry.name, ddlOrPragma: getDdlCount() }).toEqual({
         case: entry.name,
-        ddlAfter: 0,
+        ddlOrPragma: 0,
       });
     }
+  });
+
+  test("MCP list_showcase_products still auto-initializes missing tables once", async () => {
+    const { db, getDdlCount, resetDdlCount } = createSqliteD1(true);
+    const listTool = SHOWCASE_MCP_TOOLS.find((t) => t.name === "list_showcase_products")!;
+    const first = await listTool.execute({}, { rawDb: db } as never);
+    expect((first.data as { total: number }).total).toBe(0);
+    expect(getDdlCount()).toBe(2);
+
+    resetDdlCount();
+    const second = await listTool.execute({}, { rawDb: db } as never);
+    expect((second.data as { total: number }).total).toBe(0);
+    expect(getDdlCount()).toBe(0);
   });
 });
