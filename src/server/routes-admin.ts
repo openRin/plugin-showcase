@@ -1,8 +1,14 @@
 import type { RinD1Database } from "@openrin/contracts";
-import { Router } from "@openrin/contracts/router";
+import { Router, type RouterContext } from "@openrin/contracts/router";
 import type { ServerEnv } from "@openrin/server";
 import { requirePermission } from "@openrin/server/auth";
-import { AppError, validateJson } from "@openrin/server/errors";
+import { skipD1Bookmark } from "@openrin/server/d1-session";
+import {
+  AppError,
+  isD1ReadOnlyOrQuotaError,
+  localizedErrorPayload,
+  validateJson,
+} from "@openrin/server/errors";
 import { registerShowcaseServerErrors } from "../i18n/errors.ts";
 import {
   type CreateShowcaseProductInput,
@@ -46,6 +52,24 @@ function parseStatusFilter(raw: string | undefined): ShowcaseStatus | null {
 function isUniqueConstraintError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /UNIQUE constraint failed/i.test(msg);
+}
+
+async function d1QuotaResponse(c: RouterContext<ServerEnv>) {
+  skipD1Bookmark(c);
+  c.header("Cache-Control", "no-store");
+  c.header("X-Rin-Degraded", "d1-write-quota");
+  return c.json(
+    await localizedErrorPayload(c, "SERVICE_UNAVAILABLE", "common.d1QuotaExceeded"),
+    503,
+  );
+}
+
+function handleQuotaError(err: unknown, context: string, c: RouterContext<ServerEnv>) {
+  if (!(err instanceof AppError) && isD1ReadOnlyOrQuotaError(err)) {
+    console.warn(`[showcase] ${context} degraded due to D1 quota/read-only:`, err);
+    return d1QuotaResponse(c);
+  }
+  throw err;
 }
 
 export async function resolveProductMutationCacheScope(
@@ -92,18 +116,22 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
     validateJson(CreateShowcaseProductSchema, "showcase.invalidPayload"),
     async (c) => {
       const db = c.get("rawDb") ?? getDb();
-      await ensureShowcaseTables(db);
-      const input = c.req.valid<CreateShowcaseProductInput>("json");
-      let created: Awaited<ReturnType<typeof createShowcaseProduct>>;
       try {
-        created = await createShowcaseProduct(db, input);
-      } catch (err) {
-        if (isUniqueConstraintError(err)) {
-          throw new AppError("CONFLICT", 409, "showcase.duplicateSlug");
+        await ensureShowcaseTables(db);
+        const input = c.req.valid<CreateShowcaseProductInput>("json");
+        let created: Awaited<ReturnType<typeof createShowcaseProduct>>;
+        try {
+          created = await createShowcaseProduct(db, input);
+        } catch (err) {
+          if (isUniqueConstraintError(err)) {
+            throw new AppError("CONFLICT", 409, "showcase.duplicateSlug");
+          }
+          throw err;
         }
-        throw err;
+        return c.json({ item: created }, 201);
+      } catch (err) {
+        return handleQuotaError(err, "POST /products", c);
       }
-      return c.json({ item: created }, 201);
     },
   );
 
@@ -112,20 +140,24 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
     validateJson(UpdateShowcaseProductSchema, "showcase.invalidPayload"),
     async (c) => {
       const db = c.get("rawDb") ?? getDb();
-      await ensureShowcaseTables(db);
-      const id = parseProductId(c.req.param("id"));
-      const input = c.req.valid<UpdateShowcaseProductInput>("json");
-      let updated: Awaited<ReturnType<typeof updateShowcaseProduct>>;
       try {
-        updated = await updateShowcaseProduct(db, id, input);
-      } catch (err) {
-        if (isUniqueConstraintError(err)) {
-          throw new AppError("CONFLICT", 409, "showcase.duplicateSlug");
+        await ensureShowcaseTables(db);
+        const id = parseProductId(c.req.param("id"));
+        const input = c.req.valid<UpdateShowcaseProductInput>("json");
+        let updated: Awaited<ReturnType<typeof updateShowcaseProduct>>;
+        try {
+          updated = await updateShowcaseProduct(db, id, input);
+        } catch (err) {
+          if (isUniqueConstraintError(err)) {
+            throw new AppError("CONFLICT", 409, "showcase.duplicateSlug");
+          }
+          throw err;
         }
-        throw err;
+        if (!updated) throw new AppError("NOT_FOUND", 404, "showcase.notFound");
+        return c.json({ item: updated.item });
+      } catch (err) {
+        return handleQuotaError(err, "PATCH /products/:id", c);
       }
-      if (!updated) throw new AppError("NOT_FOUND", 404, "showcase.notFound");
-      return c.json({ item: updated.item });
     },
   );
 
@@ -134,22 +166,30 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
     validateJson(UpdateShowcaseStatusSchema, "showcase.invalidPayload"),
     async (c) => {
       const db = c.get("rawDb") ?? getDb();
-      await ensureShowcaseTables(db);
-      const id = parseProductId(c.req.param("id"));
-      const input = c.req.valid<UpdateShowcaseStatusInput>("json");
-      const updated = await updateShowcaseProductStatus(db, id, input.status);
-      if (!updated) throw new AppError("NOT_FOUND", 404, "showcase.notFound");
-      return c.json({ item: updated });
+      try {
+        await ensureShowcaseTables(db);
+        const id = parseProductId(c.req.param("id"));
+        const input = c.req.valid<UpdateShowcaseStatusInput>("json");
+        const updated = await updateShowcaseProductStatus(db, id, input.status);
+        if (!updated) throw new AppError("NOT_FOUND", 404, "showcase.notFound");
+        return c.json({ item: updated });
+      } catch (err) {
+        return handleQuotaError(err, "PATCH /products/:id/status", c);
+      }
     },
   );
 
   app.delete("/products/:id", async (c) => {
     const db = c.get("rawDb") ?? getDb();
-    await ensureShowcaseTables(db);
-    const id = parseProductId(c.req.param("id"));
-    const deleted = await deleteShowcaseProduct(db, id);
-    if (!deleted) throw new AppError("NOT_FOUND", 404, "showcase.notFound");
-    return c.json({ ok: true });
+    try {
+      await ensureShowcaseTables(db);
+      const id = parseProductId(c.req.param("id"));
+      const deleted = await deleteShowcaseProduct(db, id);
+      if (!deleted) throw new AppError("NOT_FOUND", 404, "showcase.notFound");
+      return c.json({ ok: true });
+    } catch (err) {
+      return handleQuotaError(err, "DELETE /products/:id", c);
+    }
   });
 
   app.get("/settings", async (c) => {
@@ -164,8 +204,12 @@ export function createShowcaseAdminRoutes(getDb: () => RinD1Database) {
     async (c) => {
       const db = c.get("rawDb") ?? getDb();
       const patch = c.req.valid<UpdateShowcaseHomeSettingsInput>("json");
-      const { settings } = await writeShowcaseHomeSettings(db, patch);
-      return c.json({ settings });
+      try {
+        const { settings } = await writeShowcaseHomeSettings(db, patch);
+        return c.json({ settings });
+      } catch (err) {
+        return handleQuotaError(err, "PATCH /settings", c);
+      }
     },
   );
 

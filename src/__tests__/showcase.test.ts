@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import { RinPluginManifestSchema, v } from "@openrin/contracts";
 import { Router } from "@openrin/contracts/router";
+import { SETTING_KEYS } from "@openrin/core";
 import { jsx, renderNode } from "@openrin/jsx";
 import type { SsrPageDefinition } from "@openrin/plugin-kernel/ssr";
 import type { ServerEnv } from "@openrin/server";
@@ -1123,16 +1124,154 @@ describe("lazy schema fallback on read paths", () => {
     }
   });
 
-  test("MCP list_showcase_products still auto-initializes missing tables once", async () => {
-    const { db, getDdlCount, resetDdlCount } = createSqliteD1(true);
+  test("MCP list_showcase_products executes 0 DDL on cold read-only D1", async () => {
+    const { db, getDdlCount } = createSqliteD1(true, true);
     const listTool = SHOWCASE_MCP_TOOLS.find((t) => t.name === "list_showcase_products")!;
-    const first = await listTool.execute({}, { rawDb: db } as never);
-    expect((first.data as { total: number }).total).toBe(0);
-    expect(getDdlCount()).toBe(2);
-
-    resetDdlCount();
-    const second = await listTool.execute({}, { rawDb: db } as never);
-    expect((second.data as { total: number }).total).toBe(0);
+    const result = await listTool.execute({ page: 0, pageSize: 999 }, { rawDb: db } as never);
+    expect(result.isError).toBeUndefined();
+    expect(result.data).toEqual({ items: [], total: 0, page: 1, pageSize: 50 });
     expect(getDdlCount()).toBe(0);
+  });
+
+  test("writeShowcaseHomeSettings skips unchanged writes and bumps cache_epoch on changes", async () => {
+    const { db, raw } = createSqliteD1(true);
+    const readEpoch = () => {
+      const row = raw
+        .query("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1")
+        .get(SETTING_KEYS.CACHE_EPOCH) as { value_json?: string } | null;
+      return row?.value_json ?? null;
+    };
+    expect(readEpoch()).toBeNull();
+
+    const first = await writeShowcaseHomeSettings(db, {
+      mode: "product",
+      productSlug: "alpha",
+      feedTitle: "Alpha Feed",
+      feedDescription: "Alpha desc",
+    });
+    expect(first.homeChanged).toBe(true);
+    expect(readEpoch()).toBe("2");
+
+    // Re-writing identical normalized values must skip write and NOT bump cache_epoch
+    const unchanged = await writeShowcaseHomeSettings(db, {
+      mode: "product",
+      productSlug: "alpha",
+    });
+    expect(unchanged.homeChanged).toBe(false);
+    expect(readEpoch()).toBe("2");
+
+    // Changing a field writes and bumps cache_epoch again
+    const changed = await writeShowcaseHomeSettings(db, { feedTitle: "Beta Feed" });
+    expect(changed.homeChanged).toBe(false);
+    expect(readEpoch()).toBe("3");
+  });
+
+  test("admin write routes return 503 with X-Rin-Degraded and skipD1Bookmark on D1 quota errors", async () => {
+    const quotaError = new Error("D1_ERROR: daily row write limit exceeded");
+    const makeQuotaDb = (): RinD1Database => {
+      const makeStmt = (): RinD1PreparedStatement =>
+        ({
+          bind: () => makeStmt(),
+          first: async () => null,
+          all: async () => {
+            throw quotaError;
+          },
+          run: async () => {
+            throw quotaError;
+          },
+        }) as unknown as RinD1PreparedStatement;
+      return {
+        prepare: () => makeStmt(),
+        batch: async () => {
+          throw quotaError;
+        },
+        exec: async () => {
+          throw quotaError;
+        },
+      } as unknown as RinD1Database;
+    };
+
+    const quotaDb = makeQuotaDb();
+    const adminRouter = createAuthedAdminRouter(quotaDb);
+    const cases: Array<{ name: string; req: Request }> = [
+      {
+        name: "POST /products",
+        req: new Request("https://example.com/products", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ slug: "quota-app", name: "Quota App" }),
+        }),
+      },
+      {
+        name: "PATCH /products/:id",
+        req: new Request("https://example.com/products/1", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "Updated" }),
+        }),
+      },
+      {
+        name: "PATCH /products/:id/status",
+        req: new Request("https://example.com/products/1/status", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ status: "published" }),
+        }),
+      },
+      {
+        name: "DELETE /products/:id",
+        req: new Request("https://example.com/products/1", { method: "DELETE" }),
+      },
+      {
+        name: "PATCH /settings",
+        req: new Request("https://example.com/settings", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ mode: "gallery" }),
+        }),
+      },
+    ];
+
+    for (const entry of cases) {
+      const res = await adminRouter.fetch(entry.req, { rawDb: quotaDb } as never);
+      expect({ case: entry.name, status: res.status }).toEqual({ case: entry.name, status: 503 });
+      expect(res.headers.get("X-Rin-Degraded")).toBe("d1-write-quota");
+      expect(res.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
+
+    // Non-quota unexpected error must not be masked as d1-write-quota
+    const unexpectedErr = new Error("D1 network timeout");
+    const errDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => null,
+          all: async () => {
+            throw unexpectedErr;
+          },
+          run: async () => {
+            throw unexpectedErr;
+          },
+        }),
+      }),
+      batch: async () => {
+        throw unexpectedErr;
+      },
+    } as unknown as RinD1Database;
+    const errRes = await createAuthedAdminRouter(errDb).fetch(
+      new Request("https://example.com/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: "gallery" }),
+      }),
+      { rawDb: errDb } as never,
+    );
+    expect(errRes.status).toBe(500);
+    expect(errRes.headers.get("X-Rin-Degraded")).toBeNull();
+  });
+
+  test("ShowcaseRow.vue defines focus-visible outline on .sc-icon-link", () => {
+    const vue = readFileSync(resolve(import.meta.dir, "../admin/ShowcaseRow.vue"), "utf8");
+    expect(vue).toMatch(/\.sc-icon-link\s*\{[\s\S]*&:focus-visible\s*\{[\s\S]*outline:/);
   });
 });

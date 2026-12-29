@@ -2,7 +2,7 @@ import { v } from "@openrin/contracts";
 import type { McpToolDefinition } from "@openrin/plugin-kernel/server";
 import { CreateShowcaseProductSchema, UpdateShowcaseProductSchema } from "../lib/schemas.ts";
 import { ADMIN_PAGE_SIZE, PRODUCT_PLATFORM_OS_LIST } from "../lib/types.ts";
-import { ensureShowcaseTables, withShowcaseSchema } from "../migrations.ts";
+import { ensureShowcaseTables, withShowcaseReadFallback } from "../migrations.ts";
 import {
   createShowcaseProduct,
   deleteShowcaseProduct,
@@ -37,16 +37,20 @@ export const SHOWCASE_MCP_TOOLS: readonly McpToolDefinition[] = [
       const rawPage = Number(args.page ?? 1);
       const rawSize = Number(args.pageSize ?? ADMIN_PAGE_SIZE);
       const status = args.status === "published" || args.status === "draft" ? args.status : null;
-      const result = await withShowcaseSchema(db, () =>
-        listShowcaseProducts(db, {
-          page: Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1,
-          pageSize:
-            Number.isFinite(rawSize) && rawSize > 0
-              ? Math.min(50, Math.floor(rawSize))
-              : ADMIN_PAGE_SIZE,
-          status,
-          query: typeof args.q === "string" ? args.q : undefined,
-        }),
+      const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
+      const pageSize =
+        Number.isFinite(rawSize) && rawSize > 0
+          ? Math.min(50, Math.floor(rawSize))
+          : ADMIN_PAGE_SIZE;
+      const result = await withShowcaseReadFallback(
+        () =>
+          listShowcaseProducts(db, {
+            page,
+            pageSize,
+            status,
+            query: typeof args.q === "string" ? args.q : undefined,
+          }),
+        { items: [], total: 0, page, pageSize },
       );
       return { data: result };
     },

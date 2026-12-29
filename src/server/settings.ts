@@ -1,4 +1,5 @@
 import type { RinD1Database } from "@openrin/contracts";
+import { isStoredJsonUnchanged, upsertSiteSettingsWithEpochBump } from "@openrin/core";
 import type { UpdateShowcaseHomeSettingsInput } from "../lib/schemas.ts";
 import {
   DEFAULT_SHOWCASE_HOME_SETTINGS,
@@ -9,7 +10,7 @@ import {
 
 function isMissingSiteSettingsError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return /no such table:\s*site_settings/i.test(msg);
+  return /no such table:\s*(?:main\.)?site_settings/i.test(msg);
 }
 
 export async function readShowcaseHomeSettings(db: RinD1Database): Promise<ShowcaseHomeSettings> {
@@ -68,7 +69,26 @@ export async function writeShowcaseHomeSettings(
   previous: ShowcaseHomeSettings;
   homeChanged: boolean;
 }> {
-  const previous = await readShowcaseHomeSettings(db);
+  let existingRaw: string | undefined;
+  try {
+    const row = await db
+      .prepare("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1")
+      .bind(SHOWCASE_HOME_SETTING_KEY)
+      .first<{ value_json?: string }>();
+    existingRaw = row?.value_json;
+  } catch (err) {
+    if (!isMissingSiteSettingsError(err)) throw err;
+  }
+
+  let parsedExisting: unknown;
+  if (existingRaw) {
+    try {
+      parsedExisting = JSON.parse(existingRaw) as unknown;
+    } catch {
+      parsedExisting = undefined;
+    }
+  }
+  const previous = parseShowcaseHomeSettings(parsedExisting);
   const next = parseShowcaseHomeSettings({
     mode: patch.mode ?? previous.mode,
     productSlug: patch.productSlug !== undefined ? patch.productSlug : previous.productSlug,
@@ -77,18 +97,13 @@ export async function writeShowcaseHomeSettings(
       patch.feedDescription !== undefined ? patch.feedDescription : previous.feedDescription,
   });
 
-  const now = new Date().toISOString();
-  await db
-    .prepare(
-      `INSERT INTO site_settings (key, value_json, is_public, updated_at)
-       VALUES (?, ?, 1, ?)
-       ON CONFLICT(key) DO UPDATE SET
-         value_json = excluded.value_json,
-         is_public = 1,
-         updated_at = excluded.updated_at`,
-    )
-    .bind(SHOWCASE_HOME_SETTING_KEY, JSON.stringify(next), now)
-    .run();
+  if (isStoredJsonUnchanged(existingRaw, next)) {
+    return { settings: next, previous, homeChanged: false };
+  }
+
+  await upsertSiteSettingsWithEpochBump(db as unknown as D1Database, [
+    { key: SHOWCASE_HOME_SETTING_KEY, value: next, isPublic: true },
+  ]);
 
   const homeChanged = previous.mode !== next.mode || previous.productSlug !== next.productSlug;
   return { settings: next, previous, homeChanged };

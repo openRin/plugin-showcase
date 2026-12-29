@@ -201,5 +201,10 @@ const statusLabel = computed(() =>
     color: var(--rin-text);
     background: var(--rin-surface-hover, var(--rin-surface-muted));
   }
+
+  &:focus-visible {
+    outline: 2px solid var(--rin-accent, var(--rin-text));
+    outline-offset: 2px;
+  }
 }
 </style>
